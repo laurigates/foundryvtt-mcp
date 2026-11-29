@@ -71,7 +71,10 @@ export class CompositeProvider extends SocketIOProvider {
   }
 
   override async connect(): Promise<void> {
-    const results = await Promise.allSettled([super.connect(), this.execution.connect()]);
+    const results = await Promise.allSettled([
+      Promise.resolve().then(() => super.connect()),
+      Promise.resolve().then(() => this.execution.connect()),
+    ]);
     try {
       const failed = results.find((result) => result.status === 'rejected');
       if (failed?.status === 'rejected') {
@@ -79,13 +82,24 @@ export class CompositeProvider extends SocketIOProvider {
       }
       await this.inspect();
     } catch (error) {
-      await this.disconnect();
+      // Connection already failed. Keep its original rejection when the
+      // best-effort cleanup also fails; explicit disconnect still reports it.
+      await this.disconnect().catch(() => {});
       throw error;
     }
   }
 
   override async disconnect(): Promise<void> {
-    await Promise.allSettled([super.disconnect(), this.execution.disconnect()]);
+    const results = await Promise.allSettled([
+      Promise.resolve().then(() => super.disconnect()),
+      Promise.resolve().then(() => this.execution.disconnect()),
+    ]);
+    const failures = results.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason] : [],
+    );
+    if (failures.length > 0) {
+      throw new AggregateError(failures, 'One or more composed providers failed to disconnect');
+    }
   }
 
   override async refreshWorldData(): Promise<void> {

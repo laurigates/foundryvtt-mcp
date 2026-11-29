@@ -363,10 +363,21 @@ export class FoundrySession {
     this.monitor = undefined;
     this.options.onChange?.();
     this.closing = (async () => {
-      await Promise.allSettled([this.integrations.close(), this.provider.disconnect()]);
+      const results = await Promise.allSettled([
+        Promise.resolve().then(() => this.integrations.close()),
+        Promise.resolve().then(() => this.provider.disconnect()),
+      ]);
       // A connect already in progress must not resurrect a provider after close().
       await this.lifecycle;
-      await this.provider.disconnect();
+      results.push(
+        ...(await Promise.allSettled([Promise.resolve().then(() => this.provider.disconnect())])),
+      );
+      const failures = results.flatMap((result) =>
+        result.status === 'rejected' ? [result.reason] : [],
+      );
+      if (failures.length > 0) {
+        throw new AggregateError(failures, 'One or more target resources failed to close');
+      }
     })();
     return this.closing;
   }
