@@ -114,9 +114,19 @@ describe('actual MCP entrypoint over stdio', () => {
         if (request.headers['x-api-key'] !== 'stdio-fixture-key') {
           response.writeHead(401).end('{}');
         } else if (route === 'GET /api/world') {
-          response.end(JSON.stringify({ id: 'stdio-world', title: 'Stdio fixture' }));
+          response.end(
+            JSON.stringify({
+              success: true,
+              data: { id: 'stdio-world', title: 'Stdio fixture' },
+            }),
+          );
         } else if (route === 'POST /api/dice/roll') {
-          response.end(JSON.stringify({ total: 1, terms: [{ results: [1] }] }));
+          response.end(
+            JSON.stringify({
+              success: true,
+              data: { total: 1, breakdown: [{ dice: '1d1', results: [1] }] },
+            }),
+          );
         } else {
           response.writeHead(404).end('{}');
         }
@@ -160,8 +170,8 @@ describe('actual MCP entrypoint over stdio', () => {
 
         const result = await exchangeProtocol(directory, environment);
         expect(result.inputError).toBeUndefined();
-        expect(result.signal).toBeNull();
-        expect(result.code).toBe(0);
+        expect(result.signal, result.stderr.slice(-4000)).toBeNull();
+        expect(result.code, result.stderr.slice(-4000)).toBe(0);
         expect(result.invalidLines).toEqual([]);
         const initialized = result.messages.find((message) => 'id' in message && message.id === 1);
         expect(initialized).toHaveProperty('result');
@@ -183,6 +193,18 @@ describe('actual MCP entrypoint over stdio', () => {
         expect(roll.isError).not.toBe(true);
         expect(roll.content).toEqual([
           expect.objectContaining({ type: 'text', text: expect.stringContaining('**Total:** 1') }),
+        ]);
+        expect(roll.content).toEqual([
+          expect.objectContaining({
+            type: 'text',
+            text: expect.stringContaining('**Source:** FoundryVTT server'),
+          }),
+        ]);
+        expect(roll.content).toEqual([
+          expect.objectContaining({
+            type: 'text',
+            text: expect.stringContaining('**Breakdown:** 1d1: 1'),
+          }),
         ]);
         expect(requests).toEqual(['GET /api/world', 'POST /api/dice/roll']);
         expect(result.stderr).toContain('INFO: FoundryVTT MCP Server started successfully');
