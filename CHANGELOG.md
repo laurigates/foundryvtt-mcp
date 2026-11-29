@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.2](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.7.1...foundryvtt-mcp-v1.7.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* **tools:** bound search limits to the bridge's 1..100 ([#352](https://github.com/laurigates/foundryvtt-mcp/issues/352)) ([8359667](https://github.com/laurigates/foundryvtt-mcp/commit/835966745fdd312175cf2c49705e229533de99b9))
+
 ## [1.7.1](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.7.0...foundryvtt-mcp-v1.7.1) (2026-11-26)
 
 
