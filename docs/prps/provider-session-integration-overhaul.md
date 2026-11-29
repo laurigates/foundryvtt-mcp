@@ -1,9 +1,15 @@
 # Provider/session/integration overhaul — implementation record
 
-> **Historical record.** This document describes the implementation as of its
-> baseline. The Python adapter runtime it mentions was later removed: packages now
-> declare only fixed bindings and probes, and the host evaluates them directly.
-> Current behaviour is documented in the guides under `docs/guides/`.
+> **Historical record; superseded runtime contract.** This document preserves its
+> earlier implementation and evidence. [ADR-015](../adrs/0015-explicit-read-providers.md)
+> supersedes the Python worker, direct binding execution, source transport,
+> implicit executable-package discovery, relay writes and individual adapter
+> tools described below. The current Node-only host invokes named reads, requires
+> explicit package allowlists and keeps document writes on authenticated native
+> Socket.IO. Binding/probe scripts are contract/build assets; the host does not
+> evaluate or transport them. See the [provider guide](../guides/providers-and-targets.md)
+> and the [29 November revision record](../discussions/provider-revision-2026-11-29.md)
+> for current behavior, verification and the missing Foundry-side named handlers.
 
 ## Goal
 

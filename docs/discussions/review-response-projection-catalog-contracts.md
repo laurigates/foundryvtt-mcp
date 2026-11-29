@@ -1,6 +1,16 @@
 # Review response: projection, catalog and integration-contract hardening
 
-Status: P1–P6 are committed (`228368f`, `c3c1096`, `4280650`); the lint repair (P7),
+> **Historical record; superseded runtime contract.** The checkpoints and status
+> below describe an earlier implementation. [ADR-015](../adrs/0015-explicit-read-providers.md)
+> supersedes its direct binding execution, `execute-js` opt-in, relay writes,
+> implicit executable-package discovery and individual adapter tools. The current
+> host sends named reads without source, activates explicit package allowlists,
+> exposes a compact operation index and keeps document writes on authenticated
+> native Socket.IO. See the [provider guide](../guides/providers-and-targets.md)
+> and the [29 November revision record](provider-revision-2026-11-29.md), including
+> its remaining Foundry-side handler implementation gap.
+
+Historical checkpoint status: P1–P6 are committed (`228368f`, `c3c1096`, `4280650`); the lint repair (P7),
 the Node-only integration runtime (P8) and named relay operations (P9) are in the
 working tree. The operator owns commit and push.
 

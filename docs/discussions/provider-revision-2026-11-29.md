@@ -264,6 +264,59 @@ restoration. The two-world MCP stdio round-trip also passed again with **zero
 protocol errors**, followed by the four configured native `providers-live`
 checks. The optional unconfigured adapter-read case remained explicitly skipped.
 
+### Follow-up: provider cleanup and portable MCP checks
+
+The subsequent requirement audit found and corrected two additional defects:
+
+- `31ed04df` preserves failed composite/session cleanup instead of discarding
+  rejected results. Every child connection and cleanup is attempted and awaited,
+  including synchronous plugin exceptions and connections that finish late.
+  Session closure retains the first failure even when its second disconnect
+  succeeds. Nine regressions cover these boundaries; eight reproduce failures
+  before the correction and one preserves the original connection error.
+- `d7a3619b` rejects `.` and `..` as local bridge document IDs. URL normalization
+  previously changed the intended actor/item/scene endpoint because percent
+  encoding preserves those navigation segments. All six regressions reproduce
+  the earlier behavior and now verify rejection before any HTTP request.
+
+`15ea5130` makes the built MCP multiworld test reproducible in the repository as
+the separate `native-stdio-live` project. It requires explicit fixture worlds,
+colliding actor IDs, distinct names, matching initial HP and an optional single
+writer. It verifies target-specific content and provenance, exact disabled-write
+errors, offline isolation, immediate post-write reads without a refresh tool,
+attempted restoration and independent persisted-state readback. Readback and
+cleanup also run when verification fails. Private responses and configuration
+are withheld from the test report.
+
+Thirty focused regressions cover the test configuration and failure boundaries,
+including distinguishing authorization errors from timeouts or uncertain writes.
+A live startup failure also exposed a test-configuration round-trip defect:
+the production parser adds an internal provider write flag that the external
+configuration schema correctly rejects. The subprocess serializer now omits
+that internal field while retaining the explicit target-level flag, with a
+regression through the production parser.
+
+The published suite passed with both **13.351 and 14.371** connected in each of
+three configurations: the first world as writer, the second world as writer,
+and no enabled writer. Every run completed with zero protocol errors and
+independent restoration checks. The four configured native `providers-live`
+checks also passed again; its unconfigured adapter-read case remained skipped.
+Both new-style live projects explicitly skip without their own configuration.
+The earlier 41-per-version native matrix and controlled failure results above
+remain recorded evidence for their stated checkpoints; these three stdio runs
+are additional scenarios, not a rerun of every legacy case.
+
+The final quality gate passed **1,518 Vitest tests in 84 files** and **646 Node
+package tests**. Coverage was **81.71% statements, 75.25% branches, 83.95%
+functions and 81.85% lines**, with thresholds unchanged. Build, the documented
+fixture configuration, type checks and required pre-commit checks passed.
+No dependency versions or lockfiles changed.
+
+The historical proposal and implementation records were also corrected to stop
+describing Python workers, transported source or implicit activation as current
+behavior. This documentation correction does not complete the Foundry-side
+handler implementation described below.
+
 ## Actual runtime limits
 
 The standard local bridge and ThreeHats do not currently implement the shipped
