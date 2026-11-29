@@ -67,7 +67,13 @@ export function localOperationRequest(operation, args) {
   }
   if (Object.hasOwn(documents, operation)) {
     args = fields(args, ['id']);
-    if (typeof args.id !== 'string' || !/^[A-Za-z0-9._-]{1,50}$/.test(args.id)) {
+    // URL normalization treats these as navigation; encodeURIComponent preserves them.
+    if (
+      typeof args.id !== 'string' ||
+      !/^[A-Za-z0-9._-]{1,50}$/.test(args.id) ||
+      args.id === '.' ||
+      args.id === '..'
+    ) {
       throw new Error('id must be a nonempty document identifier');
     }
     return { method: 'GET', url: documents[operation] + encodeURIComponent(args.id) };

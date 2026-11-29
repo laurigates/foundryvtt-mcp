@@ -222,6 +222,32 @@ describe('actual local bridge contract', () => {
     expect(service.requests).toHaveLength(count);
   });
 
+  it.each([
+    ['actors.get', '.'],
+    ['actors.get', '..'],
+    ['items.get', '.'],
+    ['items.get', '..'],
+    ['scenes.get', '.'],
+    ['scenes.get', '..'],
+  ])('rejects the path segment %s / %s before any HTTP request', async (operation, id) => {
+    const service = await endpoint(() => ({ success: true, data: localWorld() }));
+    const provider = new LocalRestApiProvider({
+      kind: 'local-rest-api',
+      baseUrl: service.url,
+      apiKey: 'key',
+    });
+    await provider.connect();
+    const count = service.requests.length;
+    try {
+      await expect(provider.execute(operation, { id }, { readOnly: true })).rejects.toThrow(
+        /document identifier/,
+      );
+      expect(service.requests).toHaveLength(count);
+    } finally {
+      await provider.disconnect();
+    }
+  });
+
   it('never invents origin evidence from a configured pin or the bridge URL', async () => {
     const service = await endpoint(() => ({ success: true, data: localWorld() }));
     const provider = new LocalRestApiProvider({
