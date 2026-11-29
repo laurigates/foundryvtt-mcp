@@ -1,232 +1,280 @@
 # Writing system and module integrations
 
-An integration is a trusted package distributed with this MCP server. Put game
-system integrations in `systems/<upstream-id>/<foundry-generation>/` and module
-integrations in `modules/<upstream-id>/<foundry-generation>/`. Keep the exact
-upstream ID, including hyphens. Display
-titles do not participate in identity or routing.
+An integration is a reviewed local contract package selected explicitly by each
+target's `integrationPackages` allowlist. Put system packages in
+`systems/<upstream-id>/<foundry-generation>/` and module packages in
+`modules/<upstream-id>/<foundry-generation>/`. Keep the exact upstream ID,
+including hyphens. Display titles do not participate in identity or routing.
+
+The Node host validates contracts and dispatches named operations. It does not
+send binding source to a provider or evaluate it in a Foundry session. There is
+no Python worker or subprocess adapter runtime. Public MCP discovery exposes
+`list_operations` and `read_operation`, with availability and schemas resolved
+for the requested target. Mutating adapter operations are unavailable through
+that interface; supported core document writes use native Socket.IO.
 
 ## Package structure
 
 Each numeric directory is a complete independent package, for example
 `modules/example-module/13/`, `modules/example-module/14/`, or
-`systems/example-system/14/`. There is no upper generation limit baked into the
-directory convention: a future `15/` package follows the same contract, but it
-must be authored and checked before it becomes usable.
+`systems/example-system/14/`. A future `15/` package follows the same convention,
+but requires its own implementation and checks before it becomes usable.
 
 Every generation package includes `manifest.json`, `README.md`, and the fixed
 JavaScript bindings and probes it declares. Colocated `tests/` directories hold
-package contract tests. The shared loader is identical for both families; the
-host evaluates the bindings directly, with no separate adapter runtime.
+package contract tests. The shared loader is identical for both families.
+Bindings are local implementation references and fixture-test resources; their
+presence does not register a named operation in an external backend.
 
-Keep runtime files and local helpers within that generation directory. Bindings
-and probes cannot escape it through `..` or symlinks. Do not import
-code from a sibling generation: copying `14/` must not require `13/`. An optional
-README directly under the upstream ID can index the available generations; it
-is not an adapter package and has no manifest.
+Keep runtime files and helpers within the generation directory. Bindings and
+probes cannot escape it through `..` or symlinks. Do not import source from a
+sibling generation: copying `14/` must not require `13/`. An optional README at
+the upstream-ID root can index available generations; it is not an adapter.
 
-The D&D 5e, PF2e and Item Piles packages expose explicit reads and mutations with
-shared package-local helpers, generated fixed bindings, contract tests and pinned
-upstream source references. Their original raw reads remain available under the
-existing contracts. These are experimental integrations; local fixtures do not
-establish live compatibility.
+The D&D 5e, PF2e and Item Piles packages describe reads and mutations with
+package-local helpers, generated bindings, contract tests and pinned source
+references. Their raw-read schemas remain unchanged. These are experimental
+contracts; local fixtures do not establish live compatibility or an implemented
+provider route.
 
 ## Install a third-party adapter
 
-An external GitHub repository can use the same layout or distribute one complete
-generation directory as a release artifact. Installation is local:
+An external repository can distribute this layout or one complete generation
+as a release artifact. Installation is local:
 
-1. Obtain and review the adapter's source or release. The upstream Foundry module
-   or system still needs its normal installation in Foundry; this is its MCP bridge.
-2. Copy the **complete generation directory** into this server's package root,
-   keeping the exact upstream ID: `modules/<id>/14/` or `systems/<id>/14/`.
-   Copy another generation as a separate sibling when needed. Do not merge a
-   new package into an existing variant or leave a flat manifest at the ID root.
-3. Run `npm run check:integrations` and `npm run test:bindings` from the server
-   checkout. A package can supply its own generator and tests; runtime loading
+1. Obtain and review the source or release. Install the upstream system/module
+   normally in Foundry as well; the MCP package does not install it.
+2. Copy the complete generation directory into the server package root, keeping
+   the exact ID: `modules/<id>/14/` or `systems/<id>/14/`. An external absolute
+   location is also supported. Do not merge different variants into one directory.
+3. Run `npm run check:integrations` and `npm run test:bindings` for packages in
+   the checkout. A package can provide its own generator/tests; runtime loading
    does not require a generator.
-4. Refresh or reconnect the target, or restart the MCP server. Inspect
-   `list_systems`, `list_modules` or `get_target_status` for the selected generation,
-   upstream version observed in the world, unavailable operations and load errors.
+4. Add the exact identity and location to the intended target:
 
-There is no central ID allowlist, provider dispatch table or adapter registry to
-edit. Discovery inspects the filesystem. Merely creating a directory does not
-activate it: its manifest, exact generation, installed upstream package, provider
-execution support and operation probes must agree. A missing generation does not
-enable a nearby version's tool set.
+   ```json
+   {
+     "integrationPackages": [
+       { "kind": "module", "id": "example-module", "path": "modules/example-module/14" }
+     ]
+   }
+   ```
 
-These are trusted executable packages, not sandboxed uploads. The server does not
-clone GitHub repositories, install package dependencies or execute arbitrary source
-supplied in an MCP call. Keep external adapters in a maintained checkout or image;
-edits inside a transient `npx` cache or an installed dependency can disappear on
-upgrade. No network access is needed for package discovery or generation selection.
+   Relative paths resolve against the installed server package root, not the
+   working directory. An absolute path can identify a reviewed external package.
+   An ID directory such as `modules/example-module` authorizes its generation
+   variants; an exact numeric directory authorizes only that variant. For an
+   exact package directory with a nonnumeric name, also specify
+   `foundryGeneration`. Manifest identity and generation must agree with the
+   allowlist. An omitted or empty list authorizes no runtime packages.
+5. Configure a provider that independently implements every required named read
+   and readiness probe. The built-in local bridge and ThreeHats providers support
+   their documented APIs; they do not implement the bundled system/module names.
+   Installing contract files does not extend an upstream API.
+6. Refresh/reconnect the target or restart the server. Inspect `list_systems`,
+   `list_modules`, `get_target_status` and `list_operations` for selected
+   generations, observed versions, unavailable operations and load failures.
+
+There is no central hardcoded list of supported IDs. Runtime loading reads only
+configured identities and locations. Build and package-check commands use a
+separate offline discovery helper. `integrationsEnabled` remains a master switch,
+but `true` does not authorize unlisted directories. Manifest validity, generation,
+installed package, version ranges, provider support and readiness must all agree.
+
+Treat package sources, generators and tests as trusted local code. The server
+never clones repositories, installs dependencies or accepts arbitrary code in an
+MCP call. Keep external packages in a maintained checkout/image: edits inside a
+transient `npx` cache or installed dependency may disappear on upgrade. Loading
+and generation selection need no network access.
 
 ### Create a new package
-
-From the server checkout, create a self-contained starting package with:
 
 ```bash
 npm run create:integration -- --kind module --id example-module --foundry 14
 ```
 
-Use `--kind system` for a system bridge. The generated skeleton intentionally
-stays unavailable until its fixed binding and readiness probe are implemented.
-Fill in the input/output schemas, permissions, upstream reference and README,
-then add contract tests. Existing packages are not overwritten. The scaffold
-creates files only; it does not install or activate anything in Foundry.
+Use `--kind system` for a system package. The scaffold deliberately stays
+unavailable until its binding/probe contract and provider implementation exist
+and the target allowlists it. Fill in schemas, permissions, compatibility ranges,
+source references and README, then add contract tests. Existing packages are not
+overwritten. The scaffold creates local files; it activates nothing in Foundry.
 
 ### Migrating a flat package
 
-Existing third-party `modules/<id>/manifest.json` and
-`systems/<id>/manifest.json` packages without `foundryGeneration` remain readable
-under their original compatibility policy. This is a migration allowance, not
-the format for new packages. A legacy flat manifest cannot coexist with numeric
-variant directories for the same ID: the loader reports the ambiguity instead
-of silently choosing an implementation.
+A legacy `modules/<id>/manifest.json` or `systems/<id>/manifest.json` without
+`foundryGeneration` retains the flat-layout migration path when explicitly
+allowlisted. It must use the current `compatibility.foundry` and
+`compatibility.upstream` objects: `foundryVersions` and `integrationVersions`
+arrays are no longer valid. Flat and numeric variants of the same ID cannot
+coexist; ambiguity is an error.
 
-Move the complete flat package under its actual generation, add the matching
-integer `foundryGeneration` to its manifest, fix package-local paths and test it.
-For another generation, copy or create a separate self-contained package and
-review the matching upstream code. Public tool names do not gain a generation
-suffix; target routing determines which implementation runs.
+For a versioned package, move the complete directory under its actual generation,
+add matching `foundryGeneration`, fix local paths and test it. Public operation
+identifiers remain stable; the target chooses the implementation. Do not borrow
+another generation when its own package is missing.
 
 ## Manifest contract
 
-`src/integrations/manifest.ts` is the source of truth. Version 1 requires:
+[`src/integrations/manifest.ts`](../../src/integrations/manifest.ts) is the source
+of truth. Version 1 requires:
 
 | Field | Meaning |
 |---|---|
 | `schemaVersion`, `protocolVersion` | Both currently `1` |
 | `kind` | `system` or `module` |
-| `id` | Must exactly match the directory and upstream ID |
-| `foundryGeneration` | Integer `13` or later, required for a numeric generation directory and exactly equal to its name; omitted only by legacy flat packages |
-| `adapterVersion`, `updatedAt` | Our adapter version and last update date |
+| `id` | Exact upstream and configured package identity |
+| `foundryGeneration` | Integer 13 or later, matching a numeric directory; omitted only by legacy flat packages |
+| `adapterVersion`, `updatedAt` | This adapter's version and update date |
 | `status` | `experimental` or `supported` |
-| `upstream` | Official repository, inspected source reference, upstream date and live verification date; unknowns use `null` (see [source references](#upstream-source-references)) |
-| `compatibility` | Exact version filters and actually tested combinations |
+| `upstream` | Repository, inspected source reference, upstream date and separate live-verification date; unknowns are `null` |
+| `compatibility` | Foundry/upstream ranges, optional system IDs and actual live-tested combinations |
 | `operations` | One or more operation definitions |
 
-Each operation defines `id`, `description`, `inputSchema`, `outputSchema`,
-`binding`, `probe`, and `readOnly`. Inputs and outputs are validated against JSON
-Schema. The public name is constructed exactly as:
+An operation defines `id`, `description`, `inputSchema`, `outputSchema`,
+`binding`, `probe` and `readOnly`. Inputs/outputs are validated against JSON
+Schema. Its identifier in `list_operations` and `read_operation` is:
 
 ```text
 system_{id}_{operation}
 module_{id}_{operation}
 ```
 
-For example, `module_item-piles_get_items` preserves `item-piles`. IDs are never
-silently normalized. The registry rejects invalid names and collisions, including
-collisions between differently split identifiers that can coexist on the same
-generation. The same operation name can have separate implementations in `13/`
-and `14/` because only one can be selected per target. The runtime stores the original
-identity fields separately rather than splitting the public tool name.
+For example, `module_item-piles_get_items` preserves `item-piles`. The loader
+rejects invalid names and collisions among variants eligible for the same
+generation. Separate generations can implement the same identifier. Identity
+fields are stored separately; the host does not recover them by splitting names.
+These identifiers do not create additional entries in MCP `tools/list`.
+
+Query `list_operations` with `target_id`; use its `operation` filter to retrieve
+one selected operation's input/output schemas. Invoke an available read with:
+
+```json
+{
+  "name": "read_operation",
+  "arguments": {
+    "target_id": "campaign",
+    "operation": "module_item-piles_get_items",
+    "arguments": { "actor_uuid": "Actor.REPLACE_ACTOR_ID" }
+  }
+}
+```
+
+Different targets may provide different schemas for the same identifier. The
+chosen target owns validation, so one target does not suppress another's schema.
 
 ### Output schemas and reference scope
 
-An operation's `outputSchema` describes its own return value. MCP advertises a
-wrapper with `target_id`, `world_id`, `session_generation` and `result`, where
-`result` contains that value. The catalog embeds the operation schema as a
-separate JSON Schema resource: root-local references such as `#/$defs/Value`
-and recursive `#` still address the operation result, not the MCP wrapper.
+An operation's `outputSchema` describes its own value. The index describes a
+wrapper containing `target_id`, `world_id`, `session_generation` and `result`;
+`read_operation` returns the value in `result`. The operation schema is embedded
+as a separate JSON Schema resource. Root-local references such as `#/$defs/Value`
+and recursive `#` still address the result, not the wrapper.
 
-Existing absolute or relative `$id` values and nested resource scopes are
-preserved. Anonymous, empty-ID and fragment-only roots receive a synthetic
-absolute resource base. These IDs use a reserved `.invalid` host and a stable
-hash of the tool name and canonical schema; they are identifiers, not addresses
-to fetch. No `$ref` strings or result data are rewritten. Equivalent object-key
-ordering across targets therefore does not create a catalog conflict.
+Absolute/relative `$id` values and nested resource scopes are preserved.
+Anonymous, empty-ID and fragment-only roots receive a synthetic absolute base
+on a reserved `.invalid` host using the operation name and canonical schema.
+These are identifiers, not network addresses. No result values or `$ref` strings
+are rewritten. Each schema gets its own Ajv resource scope, so duplicate IDs in
+other targets/packages do not overwrite it.
 
-Keep schemas self-contained and compatible with the repository's Ajv validator.
-The loader does not register external schema documents or provide a network
-schema loader; an external `$ref` is not supported merely because it has an
-absolute URL. Test both operation validation and the wrapped schema through the
-MCP client, including invalid data, recursion and any nested `$id` resources.
+Keep schemas self-contained and compatible with the strict repository validator.
+The loader provides no network schema resolver. Test invalid input/output, local
+references, recursion, nested IDs and the wrapped schema through the MCP client.
 
-### Version filters
+### Compatibility ranges and verification
 
-`foundryGeneration` selects the package from the observed Foundry version:
-`14.370` selects `14/`. This is independent of the session generation counter,
-which increments when a connection is replaced. A target with an unknown Foundry
-version or no matching variant does not load that versioned package or
-probe its bindings. Other targets and independent integrations remain usable.
+`foundryGeneration` first selects the package: `14.370` selects `14/`. This is
+separate from the session generation counter used to fence stale work. Unknown
+Foundry versions and missing variants withhold that package without affecting
+other targets or generic core access.
 
-After generation selection, an empty `foundryVersions` or `integrationVersions`
-filter imposes no further version restriction; it is not a compatibility
-guarantee. A nonempty list accepts an entry that matches the observed version
-exactly or, when the entry is a bare integer such as `"14"`, every build of that
-generation (`14.370` included). A full `"14.370"` entry stays an exact pin, and
-an unknown observed version never matches a nonempty list. The scaffolder writes
-the generation as a bare integer, so a generated package keeps working across
-patch releases of the generation it was built for. `compatibility.tested` records
-actual live combinations and stays empty until they are verified. Optional
-`compatibility.systems` restricts a module to named systems. This restriction
-does not require that our corresponding system adapter is installed.
+Both compatibility ranges then constrain execution:
 
-The integration support and maintenance scope starts at **Foundry VTT 13,
-inclusive**. Foundry 12 and earlier are outside that scope even if an existing
-probe succeeds. Versioned packages enforce this floor and their exact generation.
-Per-operation build requirements and upstream-version checks can narrow that
-selection. Generic core operations and legacy flat packages retain their existing
-policies. Range expressions are not supported in these arrays: use a bare
-generation integer, an exact version, or a probe for additional build/API
-requirements.
+```json
+{
+  "compatibility": {
+    "foundry": { "minimum": "14", "verified": null, "maximum": "14" },
+    "upstream": { "minimum": "3.3.4", "verified": null, "maximum": "3.3.4" },
+    "tested": []
+  }
+}
+```
 
-Three version identities must stay separate: `foundryGeneration` selects a
-directory; the pinned upstream release identifies the system/module contract;
-`adapterVersion` identifies our implementation of that contract. Updating one
-generation never advances the source pin or adapter version of another.
+`minimum` and `maximum` are inclusive. A bare-integer maximum such as `"14"`
+covers that generation's builds; a dotted maximum such as `"3.3.4"` is an exact
+upper bound. Values are numeric dotted versions with optional prerelease/build
+suffixes, not expressions such as `^3.3.4`. Unknown versions fail a bounded range.
+An absent bound leaves that side open. A scaffold can be unbounded, but that does
+not claim compatibility or replace deliberate production bounds.
 
-## Runtime binding and probe
+`verified` records evidence; it is not an execution pin. Leave it absent or
+`null` until a real live test establishes that version, then add the actual
+`compatibility.tested` combination. A verified value outside its range or without
+a matching recorded test version is invalid. Upstream's own Foundry `verified`
+declaration belongs in the source record; copying it here would fabricate
+adapter verification.
 
-The provider supplies `args` from validated JSON input. A binding resolves Foundry
-UUIDs in the selected runtime, calls the upstream API, and returns JSON data.
-Keep the API path, argument mapping, and result transformation in the integration
-package. This lets providers remain independent of specific systems and modules.
+The generation-14 system packages and both Item Piles variants constrain upstream
+execution to their inspected source version. Generation-13 system raw reads use
+the inspected baseline as a minimum and leave the upper bound open for that
+narrower source-data contract. These declared ranges are not live support
+claims. All shipped `verified` values remain `null` and `tested` remains empty
+until real checks are recorded. Optional `compatibility.systems` restricts module
+system IDs without requiring a corresponding local system adapter.
 
-Return document summaries or plain data, not live Foundry Document objects. If the
-upstream API already handles system-specific behavior, use it rather than
-reimplementing its logic through generic document edits.
+The integration maintenance scope begins at Foundry 13. A versioned package
+also enforces its own exact generation. Probes may narrow ranges further using
+actual build/API requirements; they cannot widen a rejected manifest range.
+Foundry generation, inspected upstream version and adapter version remain three
+separate identities. Updating one variant does not advance another's source pin.
+
+## Runtime names and probes
+
+The provider receives an operation name, validated JSON arguments and
+`{ readOnly: true }`. A versioned name is, for example,
+`module.example-module.14.get_items`; its probe is
+`module.example-module.14.get_items#probe`. A system uses the `system.` prefix.
+Both names must be supported before the manager probes or advertises the read.
+The MCP host never submits script source or an arbitrary method path.
+
+Generated bindings describe the Foundry-side contract: resolve UUIDs in the
+selected world, call the upstream API and return JSON data. A backend or trusted
+local provider plugin independently implements the name and preserves that
+contract. The `rest-api` provider denotes the explicit custom
+`foundry-mcp-named-v1` contract; it is not a claim that the local bridge or
+ThreeHats exposes a generic dispatcher. See [Providers and targets](providers-and-targets.md)
+for the supported built-ins and external provider registration.
 
 A probe returns `{ "ready": true }` or `{ "ready": false, "reason": "..." }`.
-Check the actual world/system/module and the API used by the operation. A module's
-active flag alone does not establish runtime readiness. Probes run at activation
-and again before a call. Losing readiness removes the operation from availability.
+Check the actual world, system/module and operation API. An active module flag
+alone is insufficient. Probes run on activation and before each call; loss of
+readiness removes the operation from availability. Return document summaries or
+plain data, not live Foundry Document instances.
 
-Bindings and probes are trusted executable package content. They are not supplied
-by the MCP caller. Do not claim a write is read-only to bypass target policy. A
-read may still trigger upstream logging or notifications; document upstream
-behavior accurately. Runtime execution permission remains an upstream setting.
+Each call keeps its original target/session context. Transport sends recheck it,
+and delayed continuations cannot dispatch after the context closes. Ordinary
+work stays serialized while a tracked provider request settles. If a write was
+already dispatched and execution was not conclusively rejected, its failure is
+`outcome_unknown`; never retry or substitute a different mutation automatically.
 
-The host runs each binding inside the operation's original session context. Each
-provider send rechecks that context, and a continuation arriving after its call or
-session has closed cannot start a replacement operation. A provider request that
-was already sent is not cancelled by a later failure: ordinary work on that target
-waits for the locally tracked request to settle. A failed mutating operation that
-already invoked the provider is reported as `outcome_unknown` unless the provider
-explicitly rejected execution. Never retry it automatically.
-Item Piles demonstrates mutating operations with `readOnly: false`, target-local
-write enablement and an additional runtime GM gate. System rolls and mutations
-also require write opt-in; their bindings check document ownership and any
-operation-specific permission. A roll is not read-only merely because it returns
-a number: it may create chat, consume resources or trigger hooks.
+The package sources retain mutating contract examples and runtime ownership/GM
+checks, but the public adapter interface does not dispatch them. Target
+`writeEnabled: true` only permits supported core Socket.IO writes; it does not
+turn `read_operation` into a mutation endpoint. A roll that creates chat, consumes
+resources or triggers mutating hooks must remain classified as a write.
 
-## Shared helpers without changing the provider
+## Shared helpers and generated contracts
 
-For a large package, keep authored source under the package and generate the
-standalone files already supported by the loader. Item Piles uses a registry of
-`{ id, description, readOnly, inputSchema, outputSchema, requiredMethods, handler }`
-records collected from domain modules. Each handler receives `(args, runtime)`;
-the runtime factory provides shared helpers. Both functions must be self-contained
-when serialized: use the explicit runtime parameter instead of importing hidden
-handler dependencies.
+Large packages keep authored source under their own `src/` directory and generate
+standalone bindings/probes. Item Piles uses registry entries containing
+`id`, `description`, `readOnly`, schemas, `requiredMethods` and `handler`.
+Handlers receive `(args, runtime)` and must be self-contained when serialized;
+use that runtime parameter instead of hidden imported dependencies.
 
-Its generator embeds the runtime factory and one selected handler into each
-binding. A probe only constructs the same runtime inside a readiness check; it
-never runs the handler. This keeps API/version/permission checks consistent.
-The manifest, bindings and probes are checked in, and `--check` compares them with
-fresh in-memory output without writing. Regeneration is a separate explicit
-`--write` action; obsolete generated files are detected.
+The generator embeds the runtime factory and selected handler. A probe only
+constructs the runtime and checks readiness; it never runs the handler. Checked-in
+manifest/binding/probe output is deterministic. `--check` compares fresh in-memory
+output without writing; `--write` regenerates it and detects obsolete files.
 
 ```bash
 npm run generate:integrations
@@ -234,57 +282,46 @@ npm run check:integrations
 npm run test:bindings
 ```
 
-The scripts discover generation packages without hardcoded IDs. A package-local
-`build.mjs`, when supplied, supports `--write` and `--check`. Main build/test
-commands check every discovered generator; a hand-authored package needs no build
-step. Existing `generate:systems`, `check:systems`, `test:systems` and Item Piles
-aliases select their corresponding packages across generations.
+These offline commands discover generation packages without hardcoded IDs. An
+optional package-local `build.mjs` supports `--write` and `--check`; hand-authored
+packages need no generator. Existing system/Item Piles aliases select their
+packages across generations. This offline discovery never changes a target's
+runtime allowlist.
 
-The manifest/protocol version remains `1`; versioned loading adds generation
-metadata while preserving legacy flat packages.
-Arguments remain JSON data for a fixed operation. `target_id` is reserved by the
-host; use fields such as `source_uuid` and `target_uuid` for documents participating
-in an operation. Keep the previous public contract when extending a package.
+The manifest/protocol version remains `1`; this branch's range migration changes
+the compatibility fields, including flat packages. `target_id` belongs to the
+outer MCP call. Inner fields such as `source_uuid` and `target_uuid` refer to
+world documents. Preserve public input/output contracts when extending a package.
 
-Readiness remains per operation. The manager currently probes operations in
-sequence, so a large package performs more relay roundtrips during activation.
-Generated helper reuse improves source maintenance; it does not claim runtime
-bundling or eliminate that discovery cost.
+Probes are currently sequential. Every supported operation incurs its own
+readiness roundtrip; generated source helpers do not imply runtime batching.
 
-## Systems and modules in one session
+## Systems, modules and core data
 
-The system matching the world's identity and Foundry generation is selected
-independently from active modules of that same generation. A missing system adapter leaves core document access and independent
-module integrations available. Each world has separate integration manager
-instances; the package code itself is shared on disk.
+The system matching the world and Foundry generation is selected independently
+of active modules. Every target owns an allowlist and integration manager. A
+missing or incompatible optional adapter leaves generic core access and
+independent module contracts usable.
 
-Runtime loading records a malformed package as an integration error and keeps
-unrelated valid packages usable. Every package involved in a public-name
-collision within a simultaneously eligible generation is withheld; load order
-never selects a winner. Invalid variants in a different generation are reported
-without activating them or blocking a valid selected variant. Direct
-`loadIntegrations(packageRoot)` calls remain strict for development and package
-smoke checks. The runtime explicitly selects the error-reporting loader mode.
+Malformed authorized packages are recorded as local integration errors. Public
+name collisions withhold every eligible conflicting package, never choose a
+winner by load order. Unselected broken variants remain diagnostic. Runtime
+`loadIntegrations(packageRoot)` with no package list loads nothing. Development
+and smoke checks explicitly call `discoverIntegrations(packageRoot)` to inspect
+all local packages with strict validation.
 
-If a future operation needs a system capability, declare that dependency when it
-is implemented. Avoid imports between every module and every system. Introduce a
-module-specific compatibility binding only when a real API difference requires it.
+The optional `actor-projection.json` belongs in the selected generation package.
+Projection lookup validates identity and generation independently of whether
+executable adapter operations are authorized or match the installed upstream
+version. Generic document reads and historical HP/AC display mapping stay usable
+when an optional adapter is unavailable. Missing/unknown projections retain raw
+system data and generic HP fallback; they do not borrow another generation's
+fields or validation bounds.
 
-The optional `actor-projection.json` used by the core provider belongs in the
-selected generation package. It declares data paths and existing validation
-bounds. Projection lookup uses the target's Foundry generation and applies the
-manifest's `systems`, `foundryVersions` and `integrationVersions` filters. Cached
-descriptors are checked against each target's observed versions on every use.
-Unknown systems, missing generations and unmet version filters keep raw document
-data and generic patch validation rather than borrowing another version's fields
-or bounds. Empty version-filter arrays impose no restriction; nonempty filters
-require a known observed version that matches exactly or by bare generation.
-
-For choosing an operation, follow [core, system and module call selection](core-system-module-calls.md).
-Invoke current runtime document methods so participating wrappers can run; do
-not bypass them through a saved prototype. This does not certify arbitrary module
-overrides. There is no global module-over-system-over-core priority or automatic
-fallback after a rejected or uncertain mutation.
+Follow [core, system and module call selection](core-system-module-calls.md).
+Current runtime instances allow installed wrappers to participate; do not bypass
+them through a captured base prototype. No global module/system/core priority or
+automatic mutation fallback is implemented.
 
 ## Upstream source references
 

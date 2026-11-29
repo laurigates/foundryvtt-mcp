@@ -35,15 +35,15 @@ The pre-commit hook checks staged secrets with **Gitleaks** and runs `lint-stage
 - Core tool handlers depend on `FoundryCore` (`src/providers/types.ts`), not `FoundryClient` or transport internals. `src/foundry/client.ts` is only a compatibility export.
 - `src/tools/availability.ts` retains legacy transport helpers; the active server enforces per-target capabilities through `ToolCatalog`.
 - Put game-system-specific interpretation in `systems/` (including projections), module-specific APIs in `modules/`, and shared manifest/loader code in `src/integrations/`.
-- Preserve exact upstream IDs in public tool names; validate schemas and runtime probes before advertising operations. There is no arbitrary-JS MCP tool.
-- Explicit writes require the selected target's write flag, provider capabilities and Foundry permissions. Do not replay unknown-outcome writes or fail over to another target.
+- Preserve exact upstream IDs in indexed operation keys. Explicitly allow package identities/locations; validate generation/ranges, schemas and named probes. No JavaScript source crosses a transport.
+- Explicit writes require the selected target's write flag, native Socket.IO capability and Foundry permissions. Do not replay unknown-outcome writes or fail over to another target.
 
 See [Development Guide](../../docs/guides/development.md), [ADR-011](../../docs/adrs/0011-provider-session-integration-overhaul.md) and [Writing integrations](../../docs/guides/writing-integrations.md).
 
 ## Type Safety
 
 - Do not use `as any` in production; prefer proper interfaces or `Partial<T>`.
-- Validate untrusted responses, Socket.IO events and relay/worker payloads with Zod, JSON Schema or runtime guards before projecting them.
+- Validate untrusted responses, Socket.IO events and HTTP operation payloads with Zod, JSON Schema or runtime guards before projecting them.
 - Prefer type guards (`typeof`, `isRecord()`) to assertions; avoid `as unknown as T` double-casts.
 - Keep provider capability contracts and MCP input/output schemas consistent across targets.
 

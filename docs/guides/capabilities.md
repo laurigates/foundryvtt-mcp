@@ -4,35 +4,63 @@ This page describes the **target-scoped overhaul** on `feat/multiworld-provider-
 
 ## Discovery and target routing
 
-The static catalog defines **33 core tools** (22 read/query/utility tools and 11 mutating tools). The new server additionally defines **5 management tools** (`list_targets`, `get_target_status`, `list_systems`, `list_modules`, `reconnect_target`). Trusted integrations may contribute further, dynamically available tools; there is **no fixed total tool count** across target configurations.
+The static catalog defines **33 core tools** (22 read/query/utility tools and
+11 mutating tools). The existing five management tools remain available. Adapters
+add one `list_operations` index and, when at least one named read is ready, one
+`read_operation` dispatcher. There are therefore **at most 40 MCP tool
+definitions** in the current implementation, independent of installed adapter
+operation count. Actual discovery still reflects target capabilities.
 
 `src/index.ts` uses `ToolCatalog` for both `tools/list` and `tools/call`. The catalog:
-- resolves `target_id` to a session (optional only when exactly one target is configured);
-- lists a core tool if **at least one ready target** supports the required capability;
-- checks availability **again on the selected target** before execution, including connection state, write opt-in and any system restriction;
-- exposes integration operations only when their manifests, runtime probes and schemas are compatible; conflicting public schemas are withheld;
-- emits catalog change notifications on session/integration state changes.
 
-`src/tools/availability.ts` retains transport-only availability helpers for compatibility and corresponding tests. It is **not** the target-aware MCP dispatch gate. A tool visible in the global catalog may be unavailable on an individual target.
+- resolves `target_id` to a session; it is optional only with one configured target;
+- uses the same capability registration and availability gate for discovery and dispatch;
+- keeps local demo tools available on all systems, including an offline target;
+- checks connected state, provider capabilities and write opt-in on the selected target;
+- allows provider-specific narrowing of core tools and corresponding resources;
+- lists adapter contracts in a target-specific index rather than flattening them into MCP tools;
+- emits catalog-change notifications on session and integration state changes.
+
+`src/foundry/capabilities.ts` owns the core source table and `ToolCapabilityRegistry`.
+Each target registers its validated named-read operations separately.
+`src/tools/availability.ts` supplies the shared gate and the historical
+transport-only helpers. An operation registered for one target grants no access
+on another. A tool visible in the global catalog can still be unavailable on an
+individual target.
 
 ## Connection modes
 
 Connection modes are resolved within a target. Provider kinds have separate capabilities and execution contracts:
 
-| Provider | How it connects | Relevant operations |
+| Provider | Connection and supported contract | Writes |
 |---|---|---|
-| `socketio` | Authenticated native Foundry session with live world-data cache; optional historical REST augmentation | Core read/cache operations; native writes via `modifyDocument` if enabled; bridge-backed capabilities when configured |
-| `legacy-rest` | Historical `/api/*` bridge selected by a legacy environment key without a full native-plus-bridge configuration | Shared core reads, compendium search and legacy REST diagnostics; no native Socket.IO world-cache capability |
-| `rest-api` | Paired ThreeHats relay, named runtime operations and refreshed world snapshot | Core read/cache and optional target-enabled document writes through Foundry runtime APIs; runtime integration bindings over named operations, or the `execute-js` opt-in |
-| `composite` | Native Socket.IO core plus a separately authenticated paired relay | Socket.IO core operations and relay integration execution for one identity-verified world |
+| `socketio` | Native authenticated Foundry session and world cache; optional historical REST augmentation | Existing core writes through `modifyDocument`, with opt-in |
+| `legacy-rest` | Historical `/api/*` bridge selected by legacy environment configuration | No native write path |
+| `local-rest-api` | Explicit local bridge with implemented API endpoints and named operations | No adapter or REST document writes |
+| `threehats` | Explicit ThreeHats HTTP API with supported read endpoints | No `/execute-js` and no HTTP document writes |
+| `rest-api` | Explicit `foundry-mcp-named-v1` contract, configured endpoint and implemented operation list | Named reads only; this contract is not assumed to exist in any upstream bridge |
+| `external` | Explicitly configured, trusted local Node provider package | Read-only extension contract; no automatic remote package download |
+| `composite` | Native Socket.IO core plus an explicitly selected execution provider for the same world | Core writes remain on native Socket.IO |
 
-`FOUNDRY_API_KEY` is **not** a relay credential; `FOUNDRY_REST_API_KEY` supplies the legacy-environment relay key. Explicit targets select the provider using `provider.kind`. A composite verifies consistent world/origin/system identity; neither composite nor standalone relay silently falls back to another transport after an uncertain write. See [configuration](configuration.md) and [providers/targets](providers-and-targets.md).
+Providers advertise only their implemented ports. Supported tools are further
+narrowed through `supportsTool` when a provider implements fewer operations than
+its transport mode would otherwise permit. A partial HTTP API must not imply a
+complete world snapshot or working diagnostics.
 
-Capabilities used for the core include `core.read`, `core.cache`, `core.write`, `compendium.read` and `diagnostics.read`. `runtime.execute` is required for executable system/module integrations; operations may additionally depend on a specific active system or module. A `rest-api` target in named mode also advertises `runtime.named`, which marks the transport and never replaces `runtime.execute`. A write needs a target-local opt-in **and** suitable provider/runtime/Foundry permissions.
+Core ports include `core.read`, `core.cache`, `core.write`, `compendium.read` and
+`diagnostics.read`. Adapter named reads require both `runtime.named` and
+`runtime.execute`, an explicitly classified operation, compatible package versions
+and a successful runtime probe. An operation name is not proof that its remote
+implementation exists.
 
-A `composite` is ready only when both connections are available. Its core tools
-are also withheld if the relay fails; no degraded native-only mode is provided.
-Configure an independent `socketio` target for separately available native access.
+`FOUNDRY_API_KEY` remains the historical bridge credential. Explicit targets use
+their own provider settings. Composite connections must agree on world, origin,
+system and Foundry generation; see [providers and targets](providers-and-targets.md).
+No mode retries an uncertain write through a different provider.
+
+A composite currently requires both connections to be ready. An independent
+`socketio` target can provide separately available native access. Unit tests and
+fake endpoints do not establish live compatibility with either named provider.
 
 ### Optional historical bridge on a Socket.IO target
 
@@ -49,9 +77,9 @@ Socket.IO continues to serve the world cache, combat, journals and native writes
 | `get_actor_details` | Basic actor information | Requires an actual actor ID |
 | `search_items` | World item search | Not a search of every actor's inventory |
 | `get_scene_info` | Current/selected scene metadata | Read-only; does not activate a scene |
-| `generate_npc` | Demonstration NPC text | Offered for D&D 5e targets only; creates no Actor |
-| `generate_loot` | Demonstration loot text | Offered for D&D 5e targets only; creates no items |
-| `lookup_rule` | Placeholder response | D&D 5e target only; **no real rules database** |
+| `generate_npc` | Demonstration NPC text | Available on every system, including offline; creates no Actor |
+| `generate_loot` | Demonstration loot text | Available on every system, including offline; creates no items |
+| `lookup_rule` | Placeholder response | Available on every system; **no real rules database** |
 | `diagnose_errors` | Placeholder diagnosis | Not a real error investigator |
 | `get_health_status` | Connection and cache health summary | Partial without legacy diagnostics |
 | `get_combat_state` | Current combat snapshot | Needs `core.cache` |
@@ -91,7 +119,11 @@ Native cache updates follow both `modifyDocument` broadcasts and v14 `modifyDocu
 | `move_token` | Move a token in a scene |
 | `apply_status_effect` | Add/remove a status effect on a token actor |
 
-All core writes require `core.write`, the selected target's `writeEnabled: true` and remote user permissions. Socket.IO uses `modifyDocument`; `rest-api` executes the documented Foundry document APIs through its paired runtime. A `composite` keeps native core writes separate from relay integration bindings. Legacy `/api/*` is not a substitute for the native write path.
+All core writes require `core.write`, a native Socket.IO source, the selected
+target's `writeEnabled: true` and remote user permissions. They use
+`modifyDocument`, including in a composite target. No REST provider accepts
+`core.modify_document` as a substitute, and the compact adapter dispatcher never
+exposes mutating operations as reads.
 
 Destructive operations have no general undo. An interrupted write may return `outcome_unknown` even if it was applied. **Inspect the selected world before retrying; never assume retries are safe.**
 
@@ -103,51 +135,78 @@ native acknowledgement data is also an unknown outcome, not success.
 
 Foundry v14 may acknowledge a native write with `{ results: [...] }`, containing a primary response and side effects. The provider checks all response entries for errors and returns the primary result. This does not turn multiple target operations into a transaction or authorize replay after a timeout.
 
-## Management and dynamic integration tools
+## Management and the compact operation index
 
 | Tool | Purpose |
 |---|---|
-| `list_targets` | List configured targets and statuses even when remote worlds are offline |
-| `get_target_status` | Inspect one target's identity, capabilities and integration failures |
-| `list_systems` / `list_modules` | Inspect packaged integrations, selected/available Foundry generations, variant errors and per-target readiness |
-| `reconnect_target` | Explicitly reconnect just the selected target |
+| `list_targets` | List configured targets and statuses even while worlds are offline |
+| `get_target_status` | Inspect target identity, capabilities and integration failures |
+| `list_systems` / `list_modules` | Inspect explicitly configured packages, generations, variant errors and readiness |
+| `reconnect_target` | Reconnect just the selected target |
+| `list_operations` | Paginated target-specific operation summaries, unavailable reasons and selected operation schemas |
+| `read_operation` | Invoke a registered named read using that target's schema and session; never a mutation |
 
-Dynamic names preserve exact upstream IDs through `system_{id}_{operation}` and
-`module_{id}_{operation}`. Each operation requires its applicable runtime API and
-the target's `runtime.execute` capability; a manifest alone does not make a tool
-usable. See the [system bridge catalog](../bridges/systems.md) and
-[module bridge catalog](../bridges/modules.md) for package versions, source pins,
-Foundry requirements and links to operation references.
+`list_operations` accepts `target_id`, optional exact `kind` and package `id`, an
+optional exact operation `operation`, `offset` and `limit` (default 50, maximum
+100). Summaries do not include every schema. Selecting one operation includes
+its `inputSchema` and response `outputSchema`, avoiding a large tool-discovery
+payload. The response includes `total` and `next_offset` for pagination.
 
-Packages use `systems/<id>/<generation>/` and `modules/<id>/<generation>/`.
-Only the exact Foundry generation is selected on each target, before
-runtime probes. Missing generations do not fall back. New adapters
-are discovered by copying a complete directory; no registry edit is required.
+Invoke it using the exact returned name:
 
-The system adapters expose explicit data reads, rule-aware rolls and selected
-mutations. Module adapters expose their own domain workflows. Every operation has
-its own input/output contract and read/write classification; callers cannot supply
-a generic API-method name or JavaScript. Rolls with chat or other side effects
-require target write opt-in, as do document and resource changes. Runtime document
-ownership and any stronger package-specific permission still apply.
+```json
+{
+  "name": "read_operation",
+  "arguments": {
+    "target_id": "campaign-a",
+    "operation": "module_item-piles_get_items",
+    "arguments": { "actor_uuid": "Actor.example" }
+  }
+}
+```
 
-Original raw reads preserve their existing capability-based contracts inside
-their selected generation. New
-operations enforce the inspected upstream version and narrower Foundry/API gates.
-An unknown/different version is not treated as compatible. These are readiness
-checks, not live-tested claims; packages remain experimental. The
-[call selection guide](core-system-module-calls.md) explains why a core document
-patch, a system action and a module workflow are distinct, without a global
-priority or automatic mutation fallback.
+The nested `arguments` object is validated against that target's operation schema.
+The example is not a compatibility claim: the package, named implementation and
+probe must actually be available. The existing `system_{id}_{operation}` and
+`module_{id}_{operation}` identifiers preserve exact package IDs, but are no longer
+individual MCP tool names. Direct invocation as an old tool name is rejected.
 
-Malformed packages are reported in target integration status without suppressing
-unrelated valid packages. Integration structured results retain their provenance
-wrapper; the advertised schema preserves the result's local references and nested
-resource scope.
+The dispatcher is annotated read-only and rejects writes regardless of target
+write opt-in. There is no exposed adapter mutation dispatcher. Status may report
+a package operation as unavailable because its write path is unsupported; a core
+patch must not be described as an equivalent system or module transaction.
+
+Packages use `systems/<id>/<generation>/` and `modules/<id>/<generation>/` and are
+loaded only from explicitly allowed package IDs and locations. Selection never
+falls back to another Foundry generation. Both Foundry and upstream support use
+`minimum` / `verified` / `maximum` ranges. `verified` records performed runtime
+evidence; it must not be populated from a source reference or unit-test fixture.
+
+The same operation name can have different schemas on different targets. The
+catalog indexes and validates each independently, including when JSON Schema
+`$id` values are reused across package generations. It never picks a schema by
+load order or suppresses both targets because their contracts differ.
+
+Malformed packages remain diagnosable without suppressing healthy integrations.
+An absent executable adapter also does not remove generic core HP/AC already
+present in source data. Core projections and existing native mutation bounds are separate from executable adapter version compatibility, so changing an adapter range cannot remove native validation safeguards. A malformed optional
+display descriptor falls back to generic reads, while package-directory escapes
+remain rejected.
+
+Integration results include `target_id`, `world_id`, `session_generation` and
+`result`. Result schemas preserve local references and nested resource scope.
+Typed errors omit `structuredContent` when it would violate the success schema.
+See [choosing calls](core-system-module-calls.md) for inspection and invocation
+examples and [writing integrations](writing-integrations.md) for package setup.
+
+The D&D 5e, PF2e and Item Piles packages remain experimental. Contract tests,
+source-version gates and fake endpoints establish no live compatibility by
+themselves. A named binding implementation must exist in the configured provider
+or companion Foundry module before an adapter becomes usable.
 
 ## MCP resources: 9 base definitions, target-qualified URLs
 
-`src/tools/resources.ts` defines 9 resource types. The catalog only lists resources from **ready targets** whose provider supports their required capability. For example:
+`src/tools/resources.ts` defines 9 resource types. The catalog only lists resources from **ready targets** whose provider supports their required capability and corresponding read operation. For example:
 
 ```text
 foundry://targets/campaign-a/actors

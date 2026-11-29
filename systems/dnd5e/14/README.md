@@ -1,6 +1,22 @@
 # D&D5e integration
 
-This package exposes **25 fixed MCP operations: 10 reads and 15 writes** for
+## Current MCP availability
+
+This directory contains operation contracts and fixture-tested implementation
+references. The host exposes their available reads through `list_operations` and
+`read_operation`; `system_dnd5e_<operation>` is an operation identifier,
+not a separately advertised MCP tool. Package mutations are unavailable through
+this interface. Supported core document writes use native Socket.IO.
+
+The example configures Socket.IO plus the actual local REST bridge and explicitly
+allowlists `systems/dnd5e/14`. It leaves writes disabled. That bridge and the ThreeHats
+provider do **not** implement this package's operation/probe names, so its adapter
+reads remain unavailable until a separately configured backend implements them.
+Installing the package, enabling the module or setting `writeEnabled` cannot add
+those backend routes. No JavaScript source is sent through a provider and no
+Python worker is used.
+
+This package defines **25 operation contracts: 10 reads and 15 writes** for
 prepared Actor and Item data, abilities, skills, saves, typed damage, recovery,
 Boolean conditions and selected activity workflows. It invokes the installed
 system's document methods and preserves runtime module wrappers. It does not
@@ -21,8 +37,10 @@ implement the complete D&D5e API or reproduce every sheet/chat-card workflow.
 | Upstream Foundry declaration | Minimum **14.367**, verified **14** |
 | New-operation runtime gate | System **6.1.1**, Foundry generation **14**, build **367 or later**, ready runtime and required methods |
 | Project Foundry scope | **13 or later**; this system release has a narrower minimum |
+| Adapter Foundry range | minimum/maximum **14**, verified **null** |
+| Adapter upstream range | minimum/maximum **6.1.1**, verified **null** |
 | Actually tested live combinations | **None**; `compatibility.tested: []`, `upstream.verifiedAt: null` |
-| Worker protocol | **1** |
+| Contract protocol | **1** |
 
 Upstream **6.1.1** is the source version to keep synchronized; **0.2.0** is this
 repository's adapter version. The [pinned source manifest](https://github.com/foundryvtt/dnd5e/blob/bc1b2c921e2f306dc5079f8de883ad64607118a6/system.json)
@@ -32,8 +50,9 @@ generations require another source review before the new operations are enabled.
 Reference selection follows the [release → tag → commit policy](../../../docs/guides/writing-integrations.md#upstream-source-references).
 
 The original `get_actor_data` binding, probe and public schema remain unchanged.
-That read stays capability-based and does not inherit the new version gates.
-Its availability does not certify an untested combination. Foundry 12 and earlier
+Its internal capability probe is unchanged; host selection now applies the
+package's Foundry/upstream ranges to every operation, including that read.
+Availability does not certify an untested combination. Foundry 12 and earlier
 remain outside the project's maintenance scope. See [UPSTREAM.md](UPSTREAM.md)
 for inspected APIs, source links and the reasons for the coverage boundaries;
 the [system bridge catalog](../../../docs/bridges/systems.md) records other packages.
@@ -43,7 +62,7 @@ the [system bridge catalog](../../../docs/bridges/systems.md) records other pack
 This entire directory is the installable `systems/dnd5e/14/` unit. Its
 manifest, adapter, sources, generated scripts, tests and examples stay together;
 there are no runtime or build imports from a sibling generation. The shared host
-owns transport, target routing and worker lifecycle. It selects this package
+owns transport, target routing and operation lifecycle. It selects this package
 only for Foundry generation **14**, including the preserved `get_actor_data`
 operation. Missing generation metadata or a missing exact-generation package
 never authorizes cross-generation fallback. The exact system version/minimum
@@ -82,77 +101,75 @@ Use Node.js 18+. The branch includes generated bindings, probes and the manifest
 no additional runtime dependencies are needed. These instructions do not install
 a Foundry world or publish a new npm release.
 
-### 3. Configure an execution-capable target
-
-Use `rest-api` or `composite` with an active paired Foundry client and permission
-to execute through the relay. Standalone `socketio` and historical `legacy-rest`
-providers do not provide the `runtime.execute` capability used by these bindings.
+### 3. Configure the target and explicit package
 
 Copy [examples/targets.example.json](examples/targets.example.json), replace its
-world, origin, relay and client placeholders, and set `FOUNDRY_TARGETS_FILE` to
-the copy's absolute path. The example uses target `dnd5e-14-demo` and enables writes
-for a controlled test world. Credentials are environment-variable references.
+world, Foundry origin and local-bridge URL placeholders, and set
+`FOUNDRY_TARGETS_FILE` to the copy's absolute path. The example uses
+`dnd5e-14-demo`, native Socket.IO plus `local-rest-api`, and
+`writeEnabled: false`. It explicitly allowlists `systems/dnd5e/14`.
+Credentials are environment-variable references:
 
 ```dotenv
 FOUNDRY_TARGETS_FILE=/absolute/path/dnd5e-targets.local.json
 FOUNDRY_DEMO_USERNAME=Your Foundry user
 FOUNDRY_DEMO_PASSWORD=your-world-user-password
-FOUNDRY_DEMO_RELAY_API_KEY=your-relay-key
+FOUNDRY_DEMO_BRIDGE_API_KEY=your-local-bridge-key
 ```
 
 Point the MCP client at `node /absolute/path/foundryvtt-mcp/dist/index.js` with
-those variables. Both connections must be available for a composite target.
-The shared [provider guide](../../../docs/guides/providers-and-targets.md) covers
-other configurations and target identity checks.
+those variables. Both connections must identify the same world/system and remain
+available. See the [provider guide](../../../docs/guides/providers-and-targets.md)
+for backend configuration.
 
-New reads require **OBSERVER** permission on requested documents; new mutations
-require target-local **`writeEnabled: true`** and **OWNER** permission on the
-Actor and any selected Item, or a **GM runtime**. Mutations reject compendium
-documents. The paired runtime user's permissions matter even when the native
-connection uses a different account. System configuration reads have no selected
-document. The historical `get_actor_data` behavior is retained as described above.
+This config connects real core/read APIs; it does not implement this package's
+named operations. To activate a read, a separately configured backend must
+implement its exact `system.dnd5e.14.<operation>` name and
+`#probe`. The local bridge and ThreeHats do not provide those names. Mutating
+adapter contracts below remain unavailable through MCP, regardless of native GM
+login or `writeEnabled`. Their fixture permission checks document requirements
+for a future implementation, not an enabled remote write path.
 
 ### 4. Check discovery
 
 Call `list_targets`, then `get_target_status` and `list_systems` with
 `{"target_id":"dnd5e-14-demo"}`. Check world/system identity, source version and
-operation availability. Each new operation probes its required methods separately
-and rechecks runtime readiness before execution. A missing method disables the
+operation availability. Also call `list_operations`. A read is available only
+when the backend implements its name and probe; an unsupported name is reported
+without a network execution attempt. Supported reads recheck readiness before
+execution. A missing method disables the
 affected operation without inventing a replacement API.
 
 ## Calls and results
 
-The public tool prefix is `system_dnd5e_`. `target_id` chooses the configured
-connection; document UUIDs identify documents inside that connection's world.
+The operation prefix is `system_dnd5e_`. First inspect `list_operations` for the
+selected target. Once its backend implements the operation/probe and the read is
+available, invoke it through the shared tool:
 
 ```json
 {
-  "name": "system_dnd5e_roll_skill",
+  "name": "read_operation",
   "arguments": {
     "target_id": "dnd5e-14-demo",
-    "actor_uuid": "Actor.REPLACE_HERO_ID",
-    "skill": "ath",
-    "chat_message": true,
-    "roll_mode": "public"
+    "operation": "system_dnd5e_get_actor_summary",
+    "arguments": { "actor_uuid": "Actor.REPLACE_HERO_ID" }
   }
 }
 ```
 
-Use `get_system_config` to discover valid runtime ability, skill, tool, damage
-and condition IDs; use the read operations to discover exact Item and activity
-IDs. Arbitrary scripts, formulas, method paths and generic `system` updates are
-not accepted. Utility rolls use the formula already stored on the activity.
+`target_id` chooses the configured connection; document UUIDs refer to that world.
+Use available reads to inspect exact runtime identifiers. Arbitrary scripts,
+method paths and generic `system` updates are not accepted by this interface.
+The result wrapper contains `target_id`, `world_id`, `session_generation` and
+`result`. Only inner `arguments` are validated against the package schema.
+The original `get_actor_data` value remains `{id, uuid, name, type, system}`.
 
-The host wraps the operation result in structured MCP output with `target_id`,
-`world_id`, `session_generation` and `result`. It removes `target_id` before
-validating the package input. With multiple configured targets, select one
-explicitly. The original `get_actor_data` result remains
-`{id, uuid, name, type, system}` with its unmodified source `system` object.
-
-## Operation catalog
+## Operation contract catalog
 
 All names below have the `system_dnd5e_` prefix. [manifest.json](manifest.json)
-contains the exact machine-readable input/output schemas.
+contains the exact machine-readable input/output schemas. Write rows describe
+fixture-tested contract behavior; they are not callable through the current
+named-read MCP interface.
 
 | Operation | Kind | Behavior and boundary |
 |---|---|---|
@@ -237,10 +254,10 @@ requires a separate persisted-context contract.
 
 ## Core, system and module coexistence
 
-Each target selects one active system; system and module tools retain separate
-namespaces. Use core tools for generic document/world operations, these system
-tools for D&D5e rule actions, and module tools for the explicit module workflows
-they implement. Installed modules can still wrap these actual Actor/Activity
+Each target selects one active system. Core tools provide generic document/world
+operations; available named reads describe system or module data explicitly.
+The rule-action and mutation contracts here remain implementation references,
+not callable adapter tools. Installed modules can still wrap these actual Actor/Activity
 methods. There is no universal rule that the last installed module should replace
 every core/system call, and the adapter never calls a saved base prototype to
 evade a wrapper.
@@ -255,8 +272,11 @@ the first call may already have changed state before a hook/transport failure.
 [examples/workflows.md](examples/workflows.md) explains inspection, skill/save
 rolls, typed damage/recovery, conditions, rests, independent weapon rolls and
 resource activation. [examples/workflows.json](examples/workflows.json) includes
-manual call recipes for every operation, with explicit `REPLACE_*` UUID/ID
-placeholders. It is not an automatic batch or a promise of complete UI behavior.
+the original direct-tool-shaped contract recipes with explicit `REPLACE_*`
+UUID/ID placeholders. They remain fixture/reference material, not current MCP
+requests. Available reads use the `read_operation` wrapper above; mutation recipes
+cannot run through that interface. They are not an automatic batch or a promise
+of complete UI behavior.
 
 The implementation registry and runtime factory are the source of truth for
 new bindings/probes. Regenerate deterministically after editing them:
@@ -272,9 +292,10 @@ dispatch, permission/version gates, actual runtime wrappers, message visibility,
 resource preflight, observed results and uncertain outcomes without retries.
 They do not run the complete official system, Foundry or a relay. For live
 validation, record the precise Foundry/system/provider/module versions, confirm
-read discovery first, then validate each needed write on a controlled Actor and
-inspect resources/effects/chat after it. Only an actual live run may populate
-`compatibility.tested` and `upstream.verifiedAt`.
+read discovery and the implemented read routes first. The mutation scenarios
+require a separately implemented, reviewed future write path and are not a
+current MCP smoke procedure. Only an actual live run may populate range
+`verified`, `compatibility.tested` and `upstream.verifiedAt`.
 
 `actor-projection.json` retains the existing HP, AC, level and ability display
 paths moved out of generic provider code. It is an unchanged display projection,

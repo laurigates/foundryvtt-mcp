@@ -1,57 +1,76 @@
 # Module integrations
 
-For the list of included modules, adapter/upstream versions, Foundry requirements
-and verification status, see the [module bridge catalog](../docs/bridges/modules.md).
-Installation and API details belong in each package's README.
+For included modules, adapter/upstream versions, source references and verification
+status, see the [module bridge catalog](../docs/bridges/modules.md). Each package
+README documents its API contract and limitations.
 
-Each module directory preserves the exact Foundry module ID. Its numeric children,
-such as `modules/<id>/13/` and `modules/<id>/14/`, are independent packages with
-their own manifest, README, fixed runtime bindings, probes and tests.
-The manifest's `foundryGeneration` must match the directory. Tool names follow
-`module_{id}_{operation}` and do not change when a target upgrades Foundry.
+Each exact Foundry module ID has independent generation packages such as
+`modules/<id>/13/` and `modules/<id>/14/`, with a manifest, README, fixed bindings,
+probes and tests. `foundryGeneration` must match the package location; sibling
+generations are not shared runtime/build dependencies.
 
-The session selects the exact Foundry generation before activating an integration;
-the remote module must be active and its operation probes must succeed. There is
-no fallback to an older or newer generation. Module state, installed versions and adapter instances
-are independent for each target. A module can work without a local system
-adapter when its own API provides the required behavior.
+A target explicitly authorizes package IDs and locations:
 
-The module's internal Foundry dependencies remain its responsibility. This
-server checks the public API it invokes; it does not install or manage other
-Foundry packages.
+```json
+{
+  "integrationPackages": [
+    { "kind": "module", "id": "item-piles", "path": "modules/item-piles/14" }
+  ]
+}
+```
 
-Bindings are local reviewed resources distributed with the integration. The MCP
-caller supplies JSON arguments, not JavaScript or a runtime function path.
-Provider credentials and transport details belong to the session host.
+Paths are relative to the installed server package root, or absolute for reviewed
+external directories. No list, or an empty list, means no runtime loading.
+`integrationsEnabled` is only a master switch. Offline generation/tests discover
+packages separately; copying a directory does not activate it on any target.
 
-`compatibility.systems`, when present, restricts the remote system IDs. It does
-not require a local system adapter. Version lists are exact-match restrictions
-when nonempty; empty lists leave compatibility to runtime probes and must not be
-presented as tested support. Record actual live verification separately.
+The module must be active, its generation and Foundry/upstream ranges must match,
+and the provider must support each exact named read and its readiness probe.
+Module state and operation availability are independent per target. A module
+contract does not require a local system adapter when upstream supplies its own
+system integration. Foundry dependencies remain the module's responsibility;
+this server neither installs nor manages them.
 
-The support and maintenance scope starts at **Foundry VTT 13, inclusive**.
-Versioned adapters enforce that generation boundary. Generic core operations and
-legacy flat third-party packages retain their existing capability policies.
-Each generation package can have narrower upstream-version/build requirements;
-later generations are not automatically verified.
+Use `list_operations` to inspect a target's `module_{id}_{operation}` identifiers
+and `read_operation` to invoke an available read. Hyphens are preserved. These
+identifiers are not additional MCP tools. MCP arguments are JSON data, not source
+code or a runtime function path. The host uses Node.js and no Python worker.
 
-Copy a complete generation directory from an external adapter repository into
-`modules/<id>/<generation>/` and refresh or reconnect the target. It is discovered
-without editing a registry or provider. See the
+The built-in local bridge and ThreeHats providers expose their actual APIs. They
+do not implement the bundled module operation/probe names. A separately configured
+backend or trusted local provider plugin must implement those names before reads
+can activate. A generic script execution endpoint is not used.
+
+Package mutation contracts and fixture workflows remain available for development,
+but current MCP adapter dispatch is read-only. Target `writeEnabled: true` does
+not enable Item Piles transactions through `read_operation`. Supported core
+writes use native Socket.IO and do not substitute for a failed module workflow.
+
+`compatibility.foundry` and `compatibility.upstream` use inclusive `minimum` and
+`maximum` bounds plus optional nullable `verified`. `compatibility.systems`, when
+present, restricts remote system IDs without requiring corresponding local system
+packages. Unknown versions fail bounded ranges. The bundled ranges have no live
+verification: `verified: null`, `tested: []`, `upstream.verifiedAt: null`. Keep an
+upstream manifest's own verification separate from adapter evidence.
+
+Integration maintenance begins at Foundry 13. A versioned package still selects
+one exact generation and may impose narrower build/upstream requirements; later
+generations are not automatically supported.
+
+To install a third-party package, copy the complete reviewed directory, add its
+identity/location to each intended target, configure an implementation of its
+named reads/probes and refresh/reconnect. See the
 [installation and authoring guide](../docs/guides/writing-integrations.md#install-a-third-party-adapter).
-Packages must contain their own runtime resources; sibling generations are not
-shared dependencies.
 
 ## Upstream source references
 
-Keep the adapter version/update separate from the upstream code used. Select the
-latest official release compatible with this Foundry generation; if the project
-has no releases, select the latest compatible tag; if
-neither exists, use the default-branch commit and its full hash as the upstream
-version. Record the resolved commit and source inspection date in the package
-README, independently of live verification. An unexamined newer release is a
-pending synchronization target, not an established source baseline.
+Keep adapter version/update separate from inspected upstream code. Select the
+latest official release compatible with this Foundry generation; use a compatible
+tag only if no releases exist, or the default-branch full commit only if neither
+exists. Record the resolved commit and source-inspection date independently of
+live verification. A newer unexamined release is a pending synchronization target,
+not an established implementation baseline.
 
-Follow the [upstream source reference policy](../docs/guides/writing-integrations.md#upstream-source-references)
-and [integration authoring guide](../docs/guides/writing-integrations.md) for
-package structure, runtime bindings, shared helpers and validation.
+Follow the [source-reference policy](../docs/guides/writing-integrations.md#upstream-source-references)
+and [authoring guide](../docs/guides/writing-integrations.md). Only performed live
+checks populate range verification and the tested matrix.

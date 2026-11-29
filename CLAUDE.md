@@ -32,8 +32,9 @@ bun run test-connection # Test MCP→FoundryVTT connection
 1. MCP discovery and calls use `src/tools/catalog.ts`.
 2. The catalog resolves `target_id` through `src/sessions/`.
 3. Core handlers consume the target's `FoundryCore` provider interface.
-4. System/module packages declare fixed bindings that the target's integration
-   manager evaluates through the same target's execution provider.
+4. Explicitly allowed system/module packages declare schemas and named reads.
+   The integration manager dispatches operation/probe names through that target's
+   execution provider; no binding source is transported.
 5. Responses include target and session provenance.
 
 ### Key Modules
@@ -42,7 +43,7 @@ bun run test-connection # Test MCP→FoundryVTT connection
 |--------|------|---------|
 | Providers | `src/providers/` | Core port, per-instance cache, transport and execution backends |
 | Sessions | `src/sessions/` | Target routing, independent lifecycle, identity and generation checks |
-| Integrations | `src/integrations/` | Manifest loader, operation availability, binding execution |
+| Integrations | `src/integrations/` | Explicit package loader, compatibility and named operation availability |
 | Systems/modules | `systems/`, `modules/` | Separate packages: bindings, probes, manifests and READMEs |
 | Auth | `src/foundry/auth.ts` | 4-step Socket.IO authentication |
 | Config | `src/config/index.ts`, `src/config/targets.ts` | Validated environment and target configuration |
@@ -52,13 +53,18 @@ bun run test-connection # Test MCP→FoundryVTT connection
 
 ### Authentication & transport selection
 
-Providers are selected per target before dispatch: `socketio`, `legacy-rest`,
-`rest-api`, or `composite`. A Socket.IO target may add the historical REST bridge
-with `restUrl` and `restApiKey`; the bridge augments reads within that target.
-Socket.IO remains primary, and a failed bridge read falls back to the native
-answer or an unavailable value. The composite instead combines native core
-access with ThreeHats relay execution and verifies their remote identities.
-Operations never change target or retry automatically after an uncertain mutation.
+Providers are selected explicitly per target: `socketio`, `legacy-rest`,
+`local-rest-api`, `threehats`, custom `rest-api`, `external`, or `composite`.
+The local bridge and ThreeHats have separate real HTTP contracts and capabilities.
+A custom named endpoint requires a declared contract, explicit path and operation
+allowlist; it is not assumed to exist in either upstream project. External
+provider plugins load only from explicit trusted local files and create separate
+instances for every target. `providerDetails` makes the selection visible.
+
+A native target may add historical REST read augmentation with paired `restUrl`
+and `restApiKey`. A composite instead has explicit native `core` and chosen
+`execution` backends, and requires both to identify the same world. Operations
+never change target or replay an uncertain mutation automatically.
 
 Without explicit target configuration, legacy environment settings become one
 target. `resolveTransportPlan` selects native Socket.IO by default, Socket.IO
@@ -70,27 +76,33 @@ explicitly. ThreeHats uses separate `FOUNDRY_REST_RELAY_URL`,
 `USE_REST_MODULE` remains a no-op.
 
 `src/foundry/client.ts` is only a compatibility export. Application code uses
-provider interfaces. See [ADR-011](docs/adrs/0011-provider-session-integration-overhaul.md)
+provider interfaces. See [ADR-011](docs/adrs/0011-provider-session-integration-overhaul.md),
+[ADR-015](docs/adrs/0015-explicit-read-providers.md)
 and the [configuration guide](docs/guides/providers-and-targets.md).
 
 **Tool availability is target-scoped.** `src/tools/catalog.ts` is authoritative
 for MCP discovery, dispatch, resources and schema conflicts. It checks target
-readiness, provider capabilities, target-local writes, and D&D 5e-only demo
-helpers. A tool may be listed because one configured target supports it but
+readiness, actual provider capabilities, tool-specific support and target-local
+writes. Local text helpers remain available independently of the game system. A tool may be listed because one configured target supports it but
 remain unavailable for a different target; every call is rechecked.
 
 `src/tools/availability.ts` is retained for transport-only compatibility helpers and
-tests, **not** used as the multi-target MCP gateway. The server exposes 33
-static core tools, 5 management tools and any compatible dynamically loaded
-system/module operations. Management discovery remains available while worlds
-are offline; resources are target-qualified (`foundry://targets/<id>/actors`).
+tests, **not** used as the multi-target MCP gateway. The catalog exposes at most
+33 core tools, five management tools, `list_operations` and `read_operation`.
+The operation index is target-scoped and paginated; there is no generic mutation
+dispatcher or old individual-adapter tool alias. Management discovery remains
+available offline; resources are target-qualified.
 
-Write operations require `writeEnabled` on the selected target and the matching
-provider and remote permissions. Native Socket.IO core writes use
-`modifyDocument`; the standalone relay executes fixed Foundry document APIs.
-Composite mode uses Socket.IO for core work and the relay for packaged integration
-bindings. A write with an unknown outcome is never retried or failed over
-automatically.
+Write operations require the target's `writeEnabled`, native Socket.IO capability
+and Foundry permissions. Document writes use authenticated `modifyDocument` only.
+HTTP and external runtime providers reject writes. Unknown outcomes are never
+replayed or failed over automatically.
+
+Runtime packages default to an empty identity/location allowlist. Their Foundry
+and upstream ranges gate only optional integrations; core reads and native write
+validation remain independent. Standard local bridge/ThreeHats APIs do not yet
+implement packaged adapter names/probes, so those operations stay unavailable.
+Keep `verified:null` and `tested:[]` until a matching live test is actually run.
 
 See [capabilities](docs/guides/capabilities.md),
 [development](docs/guides/development.md) and
@@ -107,8 +119,8 @@ See [capabilities](docs/guides/capabilities.md),
 | `FOUNDRY_API_KEY` | No | Historical `/api/*` bridge key; paired with `FOUNDRY_REST_URL` and native credentials, augments the single Socket.IO target |
 | `FOUNDRY_REST_URL` | No | Historical bridge URL; a key without this URL or native credentials retains `legacy-rest` |
 | `FOUNDRY_WRITE_ENABLED` | No | Legacy single-target write opt-in; explicit targets use their own `writeEnabled` (default `false`) |
-| `FOUNDRY_PROVIDER` | No | Select `socketio`, `legacy-rest`, `rest-api` or `composite` in legacy configuration |
-| `FOUNDRY_REST_RELAY_URL` / `FOUNDRY_REST_API_KEY` / `FOUNDRY_REST_CLIENT_ID` | Relay | Paired runtime relay settings, distinct from `FOUNDRY_API_KEY` |
+| `FOUNDRY_PROVIDER` | No | Select `socketio`, `legacy-rest`, `local-rest-api`, `threehats`, custom `rest-api` or `composite`; external providers use JSON |
+| `FOUNDRY_REST_RELAY_URL` / `FOUNDRY_REST_API_KEY` / `FOUNDRY_REST_CLIENT_ID` | Relay | ThreeHats/custom named endpoint settings, distinct from `FOUNDRY_API_KEY` |
 | `LOG_LEVEL` | No | `debug` for verbose output |
 | `FOUNDRY_TIMEOUT` | No | Request timeout (ms, default 10000) |
 | `FOUNDRY_TARGETS_FILE` / `FOUNDRY_TARGETS_JSON` | No | Mutually exclusive explicit target configuration; `FOUNDRY_URL` is not required when used |
@@ -118,7 +130,7 @@ See [capabilities](docs/guides/capabilities.md),
 See `.claude/rules/` for detailed guidelines:
 - `development.md` — TDD workflow, commit conventions, build commands
 - `testing.md` — Test tiers (unit, integration, E2E) and requirements
-- `foundry-write-protocol.md` — target providers, optional REST read augmentation and the native/relay write protocols
+- `foundry-write-protocol.md` — target providers, optional REST read augmentation and the native write protocol and named read boundaries
 - `document-management.md` — Document detection and organization
 
 ## Reference

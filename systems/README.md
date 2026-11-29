@@ -1,67 +1,82 @@
 # System integrations
 
-For the list of included systems, adapter/upstream versions, Foundry requirements
-and verification status, see the [system bridge catalog](../docs/bridges/systems.md).
-Operations, source inspection notes and limitations belong in each package README.
+For included systems, adapter/upstream versions, source references and verification
+status, see the [system bridge catalog](../docs/bridges/systems.md). Each package
+README documents its contract and limitations.
 
-Each directory is named after the exact Foundry system ID. Each numeric child,
-such as `systems/<id>/13/` or `systems/<id>/14/`, is a complete independent
-package containing `manifest.json`, `README.md`, fixed bindings, probes and
-tests. Its `foundryGeneration` must match the directory. The session selects the
-package matching both the remote system and the exact Foundry generation. It never
-substitutes another generation's package. An unknown system
-does not disable generic core operations or independent module integrations.
+Each exact Foundry system ID has independent numeric generation packages, such
+as `systems/<id>/13/` and `systems/<id>/14/`. Each contains its own manifest,
+README, fixed bindings/probes and tests. `foundryGeneration` must match its
+location. No variant borrows implementation files from a sibling generation.
 
-Tool names are `system_{id}_{operation}`. IDs are preserved, including hyphens;
-the loader resolves the package by path, so no import-name normalization is needed.
+Runtime selection requires an explicit target allowlist:
 
-The common loader and availability checks live in `src/integrations/`. Each target
-has its own integration manager and package instances.
-Providers own credentials and connections. Bindings execute inside the target's
-operation context; they do not open HTTP connections.
+```json
+{
+  "integrationPackages": [
+    { "kind": "system", "id": "dnd5e", "path": "systems/dnd5e/14" }
+  ]
+}
+```
 
-The bundled system adapters preserve their original raw Actor reads and add
-explicit system-specific reads, rolls and mutations based on pinned upstream
-contracts. Each operation has its own probe, input/output schema and read/write
-classification. Rolls that can create chat or trigger system side effects require
-the target's write opt-in, as do resource and document mutations. Runtime ownership
-and operation-specific prerequisites still apply.
+Relative paths resolve against the installed server package root; reviewed
+external directories can use absolute paths. An omitted or empty list loads no
+runtime packages. `integrationsEnabled: true` alone does not authorize discovery.
+Build/test commands separately inspect local packages without enabling them.
 
-Use the [call selection guide](../docs/guides/core-system-module-calls.md) to
-distinguish generic core document access from system rules and module workflows.
-Names remain explicit; installing a module does not silently replace a system
-tool, and a failed system mutation never falls back to a core attribute patch.
+The selected package must match the world's system ID, Foundry generation and
+both declared version ranges. The provider must implement the exact named read
+and its `#probe`, and readiness must succeed. The local bridge and ThreeHats
+providers implement their own documented APIs, not the bundled system operation
+names. Installing package files does not add backend routes.
 
-Empty compatibility version lists mean **no version restriction has been
-declared**, not that every release has been tested. Consult `status`, the
-`compatibility.tested` matrix and each README before claiming compatibility.
+Use `list_operations` with a target ID to inspect availability and schemas, then
+`read_operation` for an available `system_{id}_{operation}` identifier. Hyphens
+are preserved. These identifiers are not separate MCP tools. The chosen target
+owns its operation schemas; different targets may select different generations.
 
-The support and maintenance scope starts at **Foundry VTT 13, inclusive**.
-Versioned adapters enforce that generation boundary. Generic core operations and
-legacy flat third-party packages keep their existing capability policies. The
-minimum does not establish support for every later generation or upstream release.
+Package sources retain system-specific rolls/mutations as reviewed contracts and
+fixture tests. They are unavailable through the current named-read MCP surface.
+Supported generic core writes use native Socket.IO with target write opt-in.
+Do not turn a failed system workflow into an automatic core attribute patch.
+See the [call selection guide](../docs/guides/core-system-module-calls.md).
 
-An optional `actor-projection.json` belongs inside each generation package. It allows
-generic core responses to project familiar fields without embedding one game's
-data paths in the provider. Systems without a projection retain generic identity
-and raw system data. Projection selection also uses the target's Foundry generation.
-An unknown or missing generation does not reuse a descriptor from another version.
+`compatibility.foundry` and `compatibility.upstream` use inclusive `minimum` and
+`maximum` bounds plus optional nullable `verified`. `verified` requires an actual
+recorded live combination; an inspected release is not a live test. The bundled
+packages retain `verified: null`, `compatibility.tested: []` and
+`upstream.verifiedAt: null`. An upstream package's own Foundry verification is
+recorded separately and does not certify this adapter.
 
-Third-party integration repositories can distribute just these directories. Copy
-the desired complete variant into the matching path and refresh or reconnect the
-target; no central registry edit is needed. See the
+Integration maintenance begins at Foundry 13. Each versioned package further
+selects one exact generation. That floor does not claim support for every later
+Foundry or system release.
+
+Core data access stays independent of optional executable adapters. A missing
+system package or unsupported named route does not disable generic core reads.
+An optional `actor-projection.json` is selected by identity and generation to
+preserve familiar display fields and existing bounds. Unknown/missing projections
+retain raw system data and generic HP fallback rather than borrowing another
+variant's descriptor.
+
+The host, contract tooling and tests use Node.js; no Python adapter worker is
+required. Providers own credentials, connection lifecycle and execution. Contract
+files never open a connection or select the target for an MCP call.
+
+Third-party repositories can distribute complete generation directories. Copy a
+reviewed variant, configure its identity/location and backend implementation,
+then refresh/reconnect. See the
 [installation and authoring guide](../docs/guides/writing-integrations.md#install-a-third-party-adapter).
 
 ## Upstream source references
 
-Keep the adapter version/update separate from the upstream code used. Select the
-latest official release compatible with this Foundry generation; if the project
-has no releases, select the latest compatible tag; if
-neither exists, use the default-branch commit and its full hash as the upstream
-version. Record the resolved commit and source inspection date in the package
-README, independently of live verification. Missing provenance means that the
-baseline has not been recorded, not that upstream has no releases or tags.
+Keep adapter version/update separate from inspected upstream code. Select the
+latest official release compatible with this Foundry generation; if no releases
+exist, use the latest compatible tag; if neither exists, use the default-branch
+commit and full hash. Record the resolved commit and source-inspection date
+independently of live verification. Missing provenance does not establish that
+upstream lacks releases/tags.
 
-Follow the [upstream source reference policy](../docs/guides/writing-integrations.md#upstream-source-references).
-Record source inspection when performed; populate `compatibility.tested` and
-`upstream.verifiedAt` only after an actual live verification.
+Follow the [source-reference policy](../docs/guides/writing-integrations.md#upstream-source-references).
+Only actual live checks populate range `verified` values,
+`compatibility.tested` and `upstream.verifiedAt`.

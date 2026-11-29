@@ -15,16 +15,22 @@ Read this before changing document reads, writes, providers, integration binding
 
 `src/tools/catalog.ts` is the active MCP discovery **and** execution gate. A target is resolved through `src/sessions/` and checked for readiness, the needed provider capability and the target-local `writeEnabled` flag. `src/tools/availability.ts` retains older transport-only compatibility helpers; it is **not** the authoritative multi-target dispatch path.
 
-| Provider | Core reads/writes | Integration execution |
+| Provider | Core reads/writes | Runtime execution |
 |---|---|---|
-| `socketio` | Direct authenticated Foundry world; cache with native document broadcasts; opt-in core writes through `modifyDocument`; optional historical REST read augmentation | No generic runtime binding executor |
-| `legacy-rest` | Historical `/api/*` bridge; different capabilities, no native Socket.IO write path | No paired relay execution |
-| `rest-api` | Paired runtime/relay snapshot and opt-in document writes using Foundry's runtime document APIs | Named package-owned operations by default, fixed bindings over `execute-js` as an opt-in |
-| `composite` | Socket.IO for core operations and write protocol | Paired relay for packaged integration bindings on the same identity-verified world |
+| `socketio` | Native cache and broadcasts; opt-in `modifyDocument`; optional historical read augmentation | No runtime executor |
+| `legacy-rest` | Historical `/api/*` compatibility reads | No package executor |
+| `local-rest-api` | Fixed bridge reads and dice without chat; no document writes | Only implemented bridge read names |
+| `threehats` | Actual paired-client read endpoints; no document writes | Only implemented ThreeHats read names |
+| `rest-api` | Explicit custom snapshot/read contract with mandatory response identity | Exact allowed read names and probes |
+| `external` | Explicit trusted local provider; cannot claim `core.write` | Declared named reads only |
+| `composite` | Native core and writes | Explicit chosen execution provider; both connections required |
 
-In legacy environment configuration, `FOUNDRY_API_KEY` with `FOUNDRY_REST_URL` and native credentials augments the Socket.IO target with the historical bridge. A key without that complete combination retains **`legacy-rest`**. An explicit native target uses `restUrl` and `restApiKey` (or `restApiKeyEnv`) for the same augmentation. The ThreeHats relay uses separate `FOUNDRY_REST_RELAY_URL`, `FOUNDRY_REST_API_KEY` and `FOUNDRY_REST_CLIENT_ID` settings. Explicit target lists do not inherit global credentials or the global write flag. Verify remote world/origin and permissions before enabling writes.
-
-Historical bridge reads may fall back to their native/local answer. Transport failures pause the optional bridge and server failures pause a capability for 30 seconds. This read policy does not apply to mutations: writes stay on their selected native/relay path and an unknown outcome must never trigger fallback or replay. A native target remains usable when its optional historical bridge fails; a composite still requires its paired relay.
+Native augmentation uses a separate bridge URL/key and retains its established
+read fallback/cooldown policy. It does not change the write path. Explicit target
+lists do not inherit global credentials or the global write flag. Every target
+in a multi-target setup and every composite requires a configured world ID.
+A local bridge does not currently report origin; never substitute an expected
+value for observed identity. See [ADR-015](../../docs/adrs/0015-explicit-read-providers.md).
 
 ## Native Socket.IO document writes
 
@@ -58,15 +64,31 @@ Actor `system` changes use dot-notated `system.*` keys. Do not invent packet sha
 - A timeout, lost acknowledgement or connection change after dispatch can leave a mutation's outcome **unknown**. Report `outcome_unknown`; never automatically resend the write.
 - Every target has its own cache, serialized operation queue, generation and pending-work set. A reconnect may invalidate an old response; it must not cancel another target's work.
 
-## Relay document writes and runtime bindings
+## Named runtime reads
 
-`src/providers/rest-api.ts` implements document mutation by executing **fixed, code-owned** Foundry runtime document methods (for example `createDocuments` / `updateDocuments` / `deleteDocuments` or the parent's embedded equivalents). It is not the historical `/api/*` bridge and does **not** use the Socket.IO `modifyDocument` packet. The relay is authenticated through its configured `clientId` and API key and must match the expected paired world/origin.
+The host invokes `execute(operation, args, {readOnly:true})`. It never transmits
+JavaScript source, including an opt-in scripting route. `runtimeMode` and
+`executeJsPath` are rejected. The local bridge uses its real `{success,data}`
+contract; ThreeHats uses its own fixed routes. Neither is assumed to implement
+a generic dispatcher.
 
-Relay writes invalidate the snapshot before dispatch and again when settling. The REST client cannot assume it receives native document broadcasts for changes made elsewhere. An ambiguous remote reply or transport loss after sending a mutation is `outcome_unknown`, and no fallback/replay is permitted.
+The custom `rest-api` provider requires `foundry-mcp-named-v1`, an explicit route,
+an exact read-name allowlist and a matching `{worldId,origin}` identity on every
+successful response. It rejects `core.modify_document`. External provider modules
+are explicitly trusted local Node code, require separate instances per target,
+and cannot supply document writes through this extension point.
 
-`composite` uses the Socket.IO core for ordinary documents and the relay specifically for packaged system/module bindings. The runtime user may be different from the core user; validate that identity and the necessary permissions for both. Integration manifests (`systems/` and `modules/`) declare whether bindings are read-only. A target write flag and provider/runtime permission are mandatory for mutating operations.
+Package bindings are reference implementations and test assets. The host checks
+an explicit package identity/location allowlist, generation/range, active upstream,
+named operation support, probe and input/output schemas before dispatch. A standard
+local bridge or ThreeHats deployment does not currently implement the shipped
+package names/probes; report those operations as unavailable.
 
-There is no free-form JavaScript MCP tool. The host evaluates only the fixed binding declared by a packaged operation; credentials stay in Node. Validate arguments/results and run runtime probes before claiming a module or system operation is available.
+`list_operations` indexes optional operations and `read_operation` dispatches named
+reads only. There is no generic mutation dispatcher. All current game-document
+writes remain explicit core tools over native Socket.IO. Future mutating package
+support needs its own reviewed native transport contract; a read provider or
+manifest flag cannot grant it.
 
 ## Verify the native protocol against Foundry itself
 

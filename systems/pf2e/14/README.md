@@ -1,6 +1,22 @@
 # Pathfinder 2e integration
 
-This package exposes **22 fixed MCP operations: 10 reads and 12 writes**. It uses
+## Current MCP availability
+
+This directory contains operation contracts and fixture-tested implementation
+references. The host exposes their available reads through `list_operations` and
+`read_operation`; `system_pf2e_<operation>` is an operation identifier,
+not a separately advertised MCP tool. Package mutations are unavailable through
+this interface. Supported core document writes use native Socket.IO.
+
+The example configures Socket.IO plus the actual local REST bridge and explicitly
+allowlists `systems/pf2e/14`. It leaves writes disabled. That bridge and the ThreeHats
+provider do **not** implement this package's operation/probe names, so its adapter
+reads remain unavailable until a separately configured backend implements them.
+Installing the package, enabling the module or setting `writeEnabled` cannot add
+those backend routes. No JavaScript source is sent through a provider and no
+Python worker is used.
+
+This package defines **22 operation contracts: 10 reads and 12 writes**. It uses
 PF2e's prepared statistics, condition Items, resource management, inventory
 currency and recharge APIs. Rules remain in the active Foundry runtime. This
 package does not expose the complete system API or every sheet interaction.
@@ -20,8 +36,10 @@ package does not expose the complete system API or every sheet interaction.
 | Project support scope | Foundry **13 or later**, including 13; this release has narrower requirements |
 | New-operation runtime gate | PF2e **8.7.1**, Foundry **14.361+ within generation 14**, required runtime APIs |
 | Upstream Foundry declaration | Minimum **14.361**, verified **14.370**, maximum **14** |
+| Adapter Foundry range | minimum/maximum **14**, verified **null** |
+| Adapter upstream range | minimum/maximum **8.7.1**, verified **null** |
 | Actually tested live combinations | **None**; `compatibility.tested: []`, `upstream.verifiedAt: null` |
-| Worker protocol | `1` |
+| Contract protocol | `1` |
 
 **8.7.1 is the game system version; 0.2.1 is this adapter's version.** The upstream
 repository publishes several systems: its generic latest-release endpoint can
@@ -34,7 +52,7 @@ See [UPSTREAM.md](UPSTREAM.md) for source analysis and
 This entire directory is the installable `systems/pf2e/14/` unit. Its
 manifest, adapter, sources, generated scripts, tests and examples stay together;
 there are no runtime or build imports from a sibling generation. The shared host
-owns transport, target routing and worker lifecycle. It selects this package
+owns transport, target routing and operation lifecycle. It selects this package
 only for Foundry generation **14**, including the preserved `get_actor_data`
 operation. Missing generation metadata or a missing exact-generation package
 never authorizes cross-generation fallback. The exact system version/minimum
@@ -57,23 +75,37 @@ projection, not a live compatibility claim.
 Install PF2e **8.7.1** from its [official release](https://github.com/foundryvtt/pf2e/releases/tag/pf2e-8.7.1)
 in a compatible Foundry generation-14 installation and launch the intended world.
 The MCP package does not install a game system, create a world or migrate data.
-Use this MCP branch with Node.js 18+; no extra packages are
-required. Configure a `rest-api` or `composite` target with a ready paired client.
-The bridge needs `runtime.execute`; standalone `socketio` and historical
-`legacy-rest` do not provide it. See [Providers and targets](../../../docs/guides/providers-and-targets.md).
+Use this MCP branch with Node.js 18+ for host and contract tooling; no Python
+worker is required. Copy [examples/targets.example.json](examples/targets.example.json),
+replace world/origin/local-bridge URL placeholders, and point
+`FOUNDRY_TARGETS_FILE` to its absolute path. Supply `FOUNDRY_PF2E_USERNAME`,
+`FOUNDRY_PF2E_PASSWORD` and `FOUNDRY_PF2E_BRIDGE_API_KEY` through the environment.
+The sample uses native Socket.IO plus `local-rest-api`, explicitly allowlists
+`systems/pf2e/14`, and leaves writes disabled.
 
-Copy [examples/targets.example.json](examples/targets.example.json), replace its
-world/origin/relay/runtime-client placeholders, and point `FOUNDRY_TARGETS_FILE`
-to that file's absolute path. Supply `FOUNDRY_PF2E_USERNAME`,
-`FOUNDRY_PF2E_PASSWORD` and `FOUNDRY_PF2E_RELAY_API_KEY` through the environment.
-The example enables writes for the manual workflows; use a disposable test Actor
-while verifying the integration.
+Call `list_targets`, `get_target_status`, `list_systems` and `list_operations`
+with the intended `target_id`. Package reads remain unavailable on the sample
+backend until an independent implementation supplies both
+`system.pf2e.14.<operation>` and its `#probe`. The local bridge and ThreeHats do
+not implement these names. See [Providers and targets](../../../docs/guides/providers-and-targets.md).
 
-Call `list_targets`, then `get_target_status` and `list_systems` with the selected
-`target_id`. Only the system matching that world's actual ID activates. Each
-server target retains its own world, system, module set and write policy.
+After a backend makes a read available, use the shared MCP tool:
 
-### Permissions and readiness
+```json
+{
+  "name": "read_operation",
+  "arguments": {
+    "target_id": "pf2e-14-demo",
+    "operation": "system_pf2e_get_actor_summary",
+    "arguments": { "actor_uuid": "Actor.REPLACE_HERO_ID" }
+  }
+}
+```
+
+### Contract permissions and readiness
+
+The following are binding/test requirements. They do not enable adapter mutation
+calls through the current MCP interface.
 
 - New reads require Actor **OBSERVER** permission, or a GM runtime.
 - Rolls and changes require target-local **`writeEnabled: true`** and Actor
@@ -84,16 +116,17 @@ server target retains its own world, system, module set and write policy.
   Probes also require an existing Actor exposing the relevant methods. They do
   not roll, change documents or open dialogs.
 - `get_actor_data` preserves its historical source-data schema and binding.
-  Its capability-based behavior is retained; the new permission/version gates
-  are not retroactively substituted into that existing binding.
+  Its internal capability probe is retained; the host's package version range
+  and named-provider gates still apply to its execution.
 
 Foundry below 13 is outside project support. PF2e 8.7.1 itself requires Foundry
 14.361 or later: new tools are not claimed to support older PF2e on Foundry 13.
 
-## Operation catalog
+## Operation contract catalog
 
-All names below have the prefix **`system_pf2e_`**. The host adds `target_id` and
-binds each call to the current session. Bindings take `actor_uuid`; use the actual
+All identifiers below have the prefix **`system_pf2e_`**. Available reads use
+`read_operation`; `target_id` belongs to the outer MCP arguments. Write rows
+remain reference contracts, not callable adapter tools. Bindings take `actor_uuid`; use the actual
 synthetic Actor UUID when working with an unlinked Token Actor.
 
 ### Reads
@@ -174,13 +207,15 @@ currency and recharge operations are not guaranteed atomic transactions.
 
 [examples/workflows.md](examples/workflows.md) explains inspection, checks,
 conditions/resources, currency, strikes and preparation.
-[examples/workflows.json](examples/workflows.json) provides one MCP call for each
-operation. These manual recipes contain replacement UUIDs; they are not an
-executable batch for an arbitrary world.
+[examples/workflows.json](examples/workflows.json) preserves one original
+direct-tool-shaped recipe per contract. These are fixture/reference material,
+not current MCP requests. Available reads use the shared wrapper above; mutation
+recipes cannot run through that interface.
 
 ## Core and module coexistence
 
-Choose system tools for PF2e rules. A core dice expression is not a PF2e check,
+PF2e rule contracts are distinct from generic core operations; currently their
+mutation routes are unavailable through MCP. A core dice expression is not a PF2e check,
 and a core status patch is not a valued PF2e condition operation. A module trade
 may include pricing and hooks absent from direct system currency editing: do
 not execute both paths for one purchase.
@@ -195,8 +230,9 @@ Version gates cannot certify every installed module combination. See the
 
 Authored sources are in `src/`. `build.mjs` produces standalone fixed bindings,
 probes and the manifest. Generated files are committed and no bundler runs in the
-production request path. The binding executes inside the host operation context and
-does not open an independent connection.
+production request path. The host dispatches a validated named read inside its
+operation context; it does not evaluate or transmit the generated binding.
+A backend must independently implement the operation/probe names.
 
 ```bash
 node systems/pf2e/14/build.mjs --write
@@ -208,10 +244,11 @@ Local tests exercise invocation signatures, generated scripts, readiness,
 permissions, live-instance wrapping, source postconditions, secret results,
 per-target state and uncertain outcomes. They do not establish live compatibility.
 
-For a live smoke test, use a disposable PF2e 8.7.1 world on Foundry 14.361+.
-Discover tools, read statistics, roll a known skill, add/remove a test condition,
-change and restore a known resource, then add/remove a tracked coin amount.
-Test strikes only with explicit scene tokens and expendable ammo. Test recharge
-on a copy of the Actor because it restores resources and slots. Record exact
-Foundry/PF2e and active-module versions only after actual successful runs. Until
-then keep `compatibility.tested` empty and `upstream.verifiedAt` null.
+For live read verification, use a disposable PF2e 8.7.1 world on Foundry 14.361+
+and a backend that implements the selected names/probes. Confirm discovery,
+identity and statistics before recording exact Foundry/PF2e/provider/module
+versions. Roll, condition, resource, currency, strike and recharge scenarios in
+the fixture recipes require a separately implemented and reviewed write path;
+they are not current MCP adapter smoke procedures. Until actual live checks,
+keep range `verified` null, `compatibility.tested` empty and
+`upstream.verifiedAt` null.

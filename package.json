@@ -85,6 +85,7 @@
     "!modules/**/tests/**",
     "!systems/**/tests/**",
     "docs/adrs/0011-provider-session-integration-overhaul.md",
+    "docs/adrs/0015-explicit-read-providers.md",
     "docs/prps/provider-session-integration-overhaul.md",
     "docs/guides/providers-and-targets.md",
     "docs/guides/backward-compatibility.md",
@@ -93,7 +94,8 @@
     "docs/guides/core-system-module-calls.md",
     "docs/discussions/provider-integration-expansion-draft.md",
     "docs/bridges/",
-    "examples/targets.example.json"
+    "examples/targets.example.json",
+    "docs/discussions/provider-revision-2026-11-29.md"
   ],
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

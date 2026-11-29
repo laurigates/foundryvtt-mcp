@@ -1,225 +1,188 @@
 # Choosing core, system and module calls
 
-Core tools, system bridges and module bridges coexist in one target's catalog.
-They expose different contracts. Installing a module does not make every module
-operation preferable to every system or core operation, and this server does not
-apply a global `module > system > core` precedence rule.
+Core tools and adapter operations expose different contracts. A generic document
+edit, a system rules action and a module transaction can have different effects.
+There is no automatic `module > system > core` precedence or substitution.
 
-This guide separates the current implementation from a possible future intent
-resolver. The [module catalog](../bridges/modules.md) and
-[system catalog](../bridges/systems.md) list package coverage, source versions and
-Foundry requirements; their package READMEs describe individual operations.
+The current MCP surface keeps the existing core tools and uses a compact,
+per-target operation index for adapters. Installing more packages does not add
+one MCP tool per operation. See [capabilities](capabilities.md) for the tool and
+provider inventory.
 
-## One active world and system per target
+## Targets and identity
 
-In the deployment described here, a Foundry server runs one active world at a
-time, and that world has one selected game system and potentially many active
-modules. A target session binds to that world and system. The MCP server can
-manage several independent targets, including separate Foundry servers, without
-selecting a global current world.
+Each target addresses one active world on one Foundry instance, with one selected
+system and potentially several active modules. Different targets keep separate
+connections, credentials, permissions, caches and session generations.
 
-The integration manager selects the system package whose exact ID matches
-`environment.system.id` and whose generation matches the observed Foundry version.
-Module packages for that same Foundry generation are evaluated independently using their
-installed/active state, declared compatibility, execution capability and runtime
-probes. An absent system bridge does not disable generic core access or an
-independent module bridge.
+Use `target_id` whenever more than one target is configured, including when only
+one is online. Configure `expectedWorldId` for each explicit multi-target entry.
+Reconnecting a target revalidates its identity; it does not silently select a
+different world. Legacy single-target configuration retains its existing routing.
+See [providers and targets](providers-and-targets.md).
 
-`target_id` is required when multiple targets are configured, even if only one is
-currently online. An explicit configured `expectedWorldId`, or the world identity
-already bound to the session, prevents silent adoption of a different world at
-the same server address. Reconnection revalidates identity; it is not a command
-to switch worlds. See [providers and targets](providers-and-targets.md).
+A document ID belongs to its world. Reading `Actor.abc` on one target never makes
+that identifier valid on another. A cross-target workflow is an explicit read,
+transformation and separately authorized destination operation. It is not an
+atomic transaction or automatic system conversion.
 
-Sources: [session manager](../../src/sessions/manager.ts),
-[session identity and lifecycle](../../src/sessions/session.ts), and
-[integration selection](../../src/integrations/manager.ts).
+## Find and inspect an adapter operation
 
-## Generation selection precedes operation selection
+`list_systems` and `list_modules` report configured package status, selected
+Foundry generations and failures. `list_operations` provides the operation index
+for the selected target, including unavailable operations and their reasons.
+These tools describe packaged integrations; they are not a complete inventory of
+all installed Foundry modules or runtime overrides.
 
-The package layout is `systems/<id>/<generation>/` and
-`modules/<id>/<generation>/`. A target reporting `14.370` selects only `14/`;
-another target reporting `13.350` can use `13/` in a separate worker at the same
-time. These directory generations are independent of the session generation
-counter used to invalidate work after reconnection.
+A summary request can filter by exact `kind` and package `id`:
 
-Each selected package still checks its upstream system/module version, required
-APIs and permissions. A directory named `14` does not certify every upstream
-release or every module stack on Foundry 14. Missing variants remain unavailable,
-and a malformed variant in another generation is reported without being imported
-or probed. `list_systems` and `list_modules` include the selected
-`foundryGeneration`, valid `availableGenerations` and any `variantErrors`.
+```json
+{
+  "name": "list_operations",
+  "arguments": {
+    "target_id": "campaign-a",
+    "kind": "module",
+    "id": "item-piles",
+    "limit": 50
+  }
+}
+```
 
-Core Actor/Item projections also live within the system's generation directory.
-They apply the manifest's exact Foundry and system version filters, including
-when a descriptor is already cached for another target. A missing required
-version, an incompatible manifest or an absent descriptor keeps generic identity,
-raw data and generic patch validation; core does not reuse another generation's
-system fields or bounds. Providers remain responsible for generic document
-operations.
+The index returns `operations`, `total`, `offset` and `next_offset`, plus target
+and session provenance. The default page size is 50 and the maximum is 100.
+Summary rows include the exact operation `name`, package identity, availability
+and any reason for unavailability. Missing or incompatible packages remain
+diagnosable without removing healthy integrations.
 
-This selects an implementation of an explicitly named tool. It does not establish
-priority between different core, system or module workflows. The public tool
-name stays stable across generations; incompatible contracts still require
-distinct operation names, because the multi-target catalog withholds conflicting
-schemas instead of presenting one generation's schema for both.
+Request one exact operation to obtain its schemas:
 
-See [package installation and version policy](writing-integrations.md#install-a-third-party-adapter)
-for external adapters and the migration allowance for legacy flat packages.
+```json
+{
+  "name": "list_operations",
+  "arguments": {
+    "target_id": "campaign-a",
+    "operation": "module_item-piles_get_items"
+  }
+}
+```
+
+A registered operation's `inputSchema` describes the object to pass as
+`arguments` to `read_operation`. Its `outputSchema` describes the response
+wrapper containing `target_id`, `world_id`, `session_generation` and `result`.
+The wrapper preserves local JSON Schema references and nested resource IDs.
+Unavailable operations may have status and a reason without executable schemas.
+
+Schemas belong to the selected target. Two generations may expose the same
+operation name with different schemas; neither target overwrites or disables the
+other. Inspect the destination's contract before every cross-target workflow.
+
+## Invoke a named read
+
+Use the returned `name` verbatim. Do not reconstruct it from a normalized package
+ID or an upstream method name:
+
+```json
+{
+  "name": "read_operation",
+  "arguments": {
+    "target_id": "campaign-a",
+    "operation": "module_item-piles_get_items",
+    "arguments": {
+      "actor_uuid": "Actor.example"
+    }
+  }
+}
+```
+
+This is an invocation shape, not a claim that the operation is available on a
+particular installation. The package must be explicitly configured, the matching
+Foundry generation selected, its versions accepted, the required named operation
+implemented by the provider, and its probe ready. The integration manager
+validates input and output and rechecks readiness at execution.
+
+`read_operation` is advertised with `readOnlyHint: true`. It rejects adapter
+mutations even if the target enables native writes. No `write_operation` tool is
+exposed. Existing names such as `module_item-piles_get_items` are operation
+identifiers in the index, not separately callable MCP tools. Calling one as an
+MCP tool name is rejected rather than bypassing the dispatcher.
+
+No script source, arbitrary method name or executable code is accepted from MCP.
+The provider invokes a registered named operation with JSON arguments. Merely
+shipping a binding file in a package does not install its implementation into a
+running Foundry module or bridge.
 
 ## Choose by the intended effect
 
-| Intended effect | Appropriate contract, when available on the target | Important distinction |
+| Intended effect | Current path | Limitation |
 |---|---|---|
-| Find actors, items, scenes or journals; read generic document data | Core search/read tools | Finding a document does not execute its game rules |
-| Read system-specific statistics or roll a system check, save or skill | The selected system bridge's documented operation | The system owns its modifiers, rule data and supported roll workflow |
-| Change a game condition, apply damage or perform another rules workflow | A system operation that explicitly supports that effect | Generic document writes do not reproduce a rules workflow |
-| Trade with a merchant, transfer pile currencies or use a module's inventory workflow | The corresponding active module bridge operation | The module owns its own prices, hooks and transaction behavior |
-| Make an intentional administrative document edit | An explicit core mutation such as `update_actor_attributes` | The caller is choosing a low-level edit, with the limitations below |
-| Evaluate a plain dice expression | Core `roll_dice` | This is not a skill check, attack or saving throw |
-| Execute a workflow replaced or extended by another module | A bridge whose documented contract covers that module workflow, or the existing runtime method within its verified limits | An active module alone does not establish equivalent behavior or compatible arguments |
+| Find actors, items, scenes or journals | Existing core search/read tools | Finding a document does not execute its game rules |
+| Read system-specific or module-specific information | A ready named read through `read_operation` | Requires an actual provider implementation and readiness probe |
+| Make an intentional administrative document edit | The corresponding native core write tool | Requires Socket.IO, target write opt-in and Foundry permissions |
+| Evaluate a plain dice expression | Core `roll_dice` | Does not perform a system skill check, attack or saving throw |
+| Apply a game rule, run a rest, trade with a merchant or transfer inventory through a module | No adapter mutation is currently exposed by the compact dispatcher | Do not substitute a generic document edit and claim equivalent behavior |
+| Generate demonstration NPC/loot text or use the placeholder rule lookup | Existing local demo tools | Available on every system for compatibility; the content remains a demonstration, not rules-engine integration |
 
-The exact tool name is authoritative. Core names such as `search_actors` remain
-separate from `system_{system_id}_{operation}` and
-`module_{module_id}_{operation}`. For example, `system_dnd5e_get_actor_data`,
-`system_pf2e_get_actor_data` and `module_item-piles_get_items` are distinct calls;
-none becomes an alias for another. Additional operations are listed in each
-package README and exposed only when the selected target passes their checks.
+### Core writes are explicit document operations
 
-The current catalog dispatches the named operation. It does not interpret a
-generic tool as an instruction to choose another bridge, and it withholds
-conflicting public schemas instead of letting load order choose a winner.
-See [catalog discovery and dispatch](../../src/tools/catalog.ts).
+- `update_actor_attributes` patches permitted fields in `actor.system`. Setting
+  HP does not invoke resistance, damage application, recovery or rest logic.
+- `apply_status_effect` changes a generic `ActiveEffect` status. It does not
+  implement PF2e condition values, dependencies or rule effects.
+- `roll_dice` evaluates its provider's supported dice grammar. It does not obtain
+  a system modifier, spend a resource or execute a system action.
 
-### Core mutations are document operations
+All supported core writes stay on Socket.IO `modifyDocument`, including in a
+composite target. REST and named-read providers do not offer a substitute write
+path. A future adapter mutation needs its own supported native contract and
+reviewed execution path before it can be exposed.
 
-Three existing contracts need particular care when choosing a tool:
+## Package generations and display data
 
-- `update_actor_attributes` patches permitted paths in `actor.system`. Setting HP
-  directly is not an invocation of a system's damage application, resistance,
-  recovery or rest workflow.
-- `apply_status_effect` creates or removes a generic `ActiveEffect` identified by
-  its `statuses` field. It does not invoke a PF2e condition workflow or establish
-  the system's condition values, dependencies and rule effects.
-- `roll_dice` evaluates a dice expression using the selected provider's supported
-  grammar. It does not obtain a skill modifier, resolve a system check or consume
-  a system resource. Its historical local-roller fallback is part of this plain
-  dice utility, not a fallback implementation for system rolls.
+Packages use `systems/<id>/<generation>/` and `modules/<id>/<generation>/`.
+A Foundry 14 target selects `14/`; it never silently falls back to `13/`. Package
+IDs and locations must be explicitly configured. Executable adapter compatibility
+uses Foundry and upstream `minimum` / `verified` / `maximum` ranges. A selected
+directory or a source reference is not proof of live compatibility.
 
-These tools remain explicit administrative/utility operations. Do not use a
-successful document update as evidence that a game rule was applied. A system
-roll can also create chat, consume resources or trigger other effects; use its
-documented write classification and target/runtime permission requirements.
+Core Actor/Item display projections are separate from executable adapter version
+support. They select the matching system and Foundry generation and retain source
+fields even when a runtime adapter is unavailable for that upstream version.
+An absent or malformed optional descriptor leaves generic core reads usable:
+existing numeric HP/AC are retained, without inventing maxima, proficiency,
+levels or ability modifiers. A different generation's descriptor is never reused.
+Existing native mutation bounds remain active independently of executable adapter ranges; generation-specific descriptors still do not cross generations.
 
-Sources: [actor mutation handler](../../src/tools/handlers/actor-mutations.ts),
-[status-effect handler](../../src/tools/handlers/token-mutations.ts), and
-[document provider](../../src/providers/document-provider.ts).
+## Runtime semantics and session changes
 
-## Runtime overrides and provider differences
+Code running inside Foundry must call current runtime objects or the module's
+public API through a named operation implemented by a trusted Foundry module or
+bridge. This keeps participating document overrides and wrappers in the method
+path. It does not prove that every wrapper has compatible arguments, results,
+permission checks or side effects.
 
-A system binding should resolve the current Actor, Item or other runtime object
-and call the method on that object. A module binding should call the active
-module's public API. Calling the current runtime object allows the installed
-document class and its wrappers to participate. Avoid calling a stored base
-prototype, duplicating upstream rule arithmetic or bypassing the runtime method
-to force an assumed original implementation.
+The capability registry and catalog apply the same classification to discovery
+and dispatch. The selected provider can narrow supported core tools and resources.
+Runtime probes can remove an operation after a connection, explicit refresh,
+reconnection or a changed runtime context. A stale index never grants permission
+to execute an unavailable operation.
 
-This does not prove compatibility with every wrapper. A module can change return
-values, introduce dialogs, require target selection, add side effects or replace
-a workflow entirely. Method existence and an active module flag cannot verify
-those semantics. A bridge must validate the contract it uses and document known
-requirements, exclusions and tested combinations. Source-version gates and
-local fixtures do not substitute for a live test with the relevant module stack.
+Calls retain their original target, world and session generation. Old results are
+rejected after a generation change. Target-local operations are serialized, while
+different targets may run concurrently. An uncertain native write remains
+`outcome_unknown`; there is no automatic retry, transport failover or substitution
+with another operation.
 
-The transport also changes what code runs:
+Local and fake-provider tests verify these contracts. They do not establish live
+Foundry, system, module or bridge compatibility. Only performed tests against the
+stated runtime combination justify a manifest's `verified` value or live-testing
+record. The reference adapters remain experimental until that evidence exists.
 
-| Provider path | What the current implementation invokes |
-|---|---|
-| `socketio` core mutations | The native `modifyDocument` protocol, without invoking a client-side system action method |
-| `rest-api` core mutations | Fixed scripts that use the runtime's `CONFIG[type].documentClass` and embedded-document APIs; this can traverse document overrides but still does not select a higher-level rules workflow |
-| `rest-api` system/module operations | The integration's fixed binding in the paired Foundry client runtime |
-| `composite` | Native core operations plus relay execution for system/module bindings; the chosen operation does not switch paths automatically |
+## Implementation references
 
-In a composite target the native user and paired runtime user may differ.
-Permission to use one path does not establish permission on the other. The
-composite checks that both connections identify the same origin, world and
-system, and rejects different Foundry generations when both can be identified.
-Different build strings within one generation are accepted; an unknown generation
-is not inferred. The binding still needs its own document permissions, API checks
-and version restrictions.
-
-Sources: [provider contracts](../../src/providers/types.ts),
-[relay document/runtime execution](../../src/providers/rest-api.ts), and
-[composite provider](../../src/providers/composite.ts).
-
-## Availability and changes during a session
-
-The implementation already uses these target-local facts:
-
-- world identity, system ID/version and Foundry version;
-- installed module IDs/versions and their active flags;
-- provider capabilities, runtime readiness and target write enablement;
-- per-operation probes and runtime document/user permissions;
-- session and transport generations, plus operation-bound callback tokens.
-
-`get_target_status` reports target identity, provider capabilities and bridge
-readiness. `list_systems` and `list_modules` report **packaged integrations** and
-their per-operation availability. In particular, `list_modules` is not a complete
-inventory of all installed modules or a detection report for every method
-override. The provider's full module inventory is currently internal environment
-data rather than a management-tool field. A bridge can expose its own diagnostic
-view: for example, the system configuration read documented in the
-[D&D 5e package](../../systems/dnd5e/README.md) reports active modules. That does not
-turn `list_modules` into a complete installed-module inventory.
-
-Connection, explicit refresh and reconnection reconcile available integrations.
-Refreshing a stale core snapshot also reconciles them when the observed Foundry,
-system, module or readiness context changes. Before a bridge call, its probe runs
-again; a failed probe removes that operation from availability. A new or restored
-operation requires reconciliation to be advertised again.
-
-The session monitor detects transport loss and generation changes. It does not
-continuously inspect all module settings or discover every runtime monkey patch.
-After changing the module stack, refresh or reconnect the target as appropriate.
-A passing probe remains evidence about its specific checks, not about every
-effect of the new stack.
-
-Old work stays bound to its original session. A replaced generation fences
-callbacks and results so they cannot migrate into a new world or connection.
-Operations within a target are serialized; different targets may run concurrently.
-An uncertain write is reported as `outcome_unknown`, with no automatic retry,
-transport fallback or replacement by a core edit. Inspect the affected state
-before deciding on another operation.
-
-Sources: [session refresh and fencing](../../src/sessions/session.ts),
-[operation probes and worker callbacks](../../src/integrations/manager.ts), and
-[provider operation context](../../src/providers/operation-context.ts).
-
-## Possible future intent resolver — not implemented
-
-A future convenience layer could select an operation for a stated intent, such
-as a particular system check or a particular module transaction. It would need
-explicit semantic declarations; comparing method names or installation order is
-insufficient. The existing named tools should remain directly addressable.
-
-A suitable resolver would:
-
-1. Bind the request to a target and capture its world/system identity and session
-   generation before selecting a candidate.
-2. Consider only operations whose declared intent, arguments, expected effects,
-   provider capability, versions and permissions match that request.
-3. Apply an explicit preference configured for that target and intent, when the
-   preferred operation is actually available. Never infer a blanket module
-   priority from the active-module list.
-4. Report ambiguity when several non-equivalent candidates remain, and report
-   unsupported intent when none matches. Do not silently choose a lower-level
-   document edit to approximate a missing rules operation.
-5. Recheck the selected operation immediately before execution and report the
-   chosen tool, bridge/adapter version, observed upstream version and original
-   session provenance. A failure after dispatch must not select another candidate.
-
-Before implementing this layer, document concrete overlapping workflows and
-test them with the relevant system/module combinations. A module that adds an
-automated attack workflow may have a different effect contract from a system
-attack roll, even if both ultimately call a similarly named method. That
-distinction must be resolved explicitly before either can substitute for the other.
+- [Catalog discovery, index and dispatch](../../src/tools/catalog.ts)
+- [Capability source table and target registry](../../src/foundry/capabilities.ts)
+- [Shared availability gate](../../src/tools/availability.ts)
+- [Integration selection, contracts and probes](../../src/integrations/manager.ts)
+- [Session identity and lifecycle](../../src/sessions/session.ts)
+- [Core projections](../../src/providers/projections.ts)
+- [Provider contracts](../../src/providers/types.ts)

@@ -6,11 +6,13 @@
 
 **Baseline:** `1b59ec4c710de9dff868e83b3474caa3d40f1632`
 
-> **Superseded in part:** the Python adapter runtime described below was removed
-> in the Node-only integration step. Manifests no longer declare an `entrypoint`,
-> and the host evaluates the fixed bindings directly. The provider, session and
-> target decisions in this ADR remain current; the Python transport sections are
-> historical.
+> **Historical design, superseded in part on 2026-11-29:** see
+> [ADR-015](0015-explicit-read-providers.md) for the implemented provider contracts,
+> Node-only host, explicit package allowlists, named reads without source transport,
+> Socket.IO-only document writes and compact operation index. The Python runtime,
+> implicit executable discovery, `execute-js` opt-in, relay mutations and individual
+> adapter MCP tools below are historical decisions, not current configuration.
+> The target-isolation and session-lifecycle principles remain applicable.
 
 ## Context
 

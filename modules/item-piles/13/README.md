@@ -1,9 +1,25 @@
 # Item Piles integration
 
-This package exposes **40 fixed MCP operations: 13 reads and 27 writes** for
+## Current MCP availability
+
+This directory contains operation contracts and fixture-tested implementation
+references. The host exposes their available reads through `list_operations` and
+`read_operation`; `module_item-piles_<operation>` is an operation identifier,
+not a separately advertised MCP tool. Package mutations are unavailable through
+this interface. Supported core document writes use native Socket.IO.
+
+The example configures Socket.IO plus the actual local REST bridge and explicitly
+allowlists `modules/item-piles/13`. It leaves writes disabled. That bridge and the ThreeHats
+provider do **not** implement this package's operation/probe names, so its adapter
+reads remain unavailable until a separately configured backend implements them.
+Installing the package, enabling the module or setting `writeEnabled` cannot add
+those backend routes. No JavaScript source is sent through a provider and no
+Python worker is used.
+
+This package defines **40 operation contracts: 13 reads and 27 writes** for
 inventories, currencies, loot piles, containers, merchants, tables and vaults.
 It is a worked example of a substantial **module integration**: module-specific
-behavior lives here, while providers, target routing, binding execution and write
+behavior lives here, while providers, target routing, named dispatch and write
 policy remain in the shared host. Its scope is these data-oriented workflows;
 it does not expose every upstream method, UI interaction or optional extension.
 See the [coverage boundaries](UPSTREAM.md#deliberately-separate-surfaces).
@@ -24,6 +40,8 @@ See the [coverage boundaries](UPSTREAM.md#deliberately-separate-surfaces).
 | Upstream Foundry declaration | Minimum **13**, verified **14**, maximum **14**; [pinned source manifest](https://github.com/fantasycalendar/FoundryVTT-ItemPiles/blob/85ab971406623fb1c5d01eb1f093fe4855ede6e4/module.json) |
 | Project Foundry scope | **13 or later**, including 13; narrower operation gates below still apply |
 | New-operation runtime gate | Item Piles **3.3.4**, Foundry generation **13**, required public methods and active dependencies |
+| Adapter Foundry range | minimum/maximum **13**, verified **null** |
+| Adapter upstream range | minimum/maximum **3.3.4**, verified **null** |
 | Actually tested live combinations | **None**; `compatibility.tested: []`, `upstream.verifiedAt: null` |
 
 Release **3.3.4** is the upstream code to keep this adapter synchronized with;
@@ -83,55 +101,58 @@ Use Node.js 18+. This branch does not publish a new npm release or install a
 Foundry world. The generated bindings, probes and manifest ship in the package.
 No additional runtime is required.
 
-### 3. Configure an execution-capable target
-
-Use `rest-api` or `composite`. Standalone `socketio` and historical `legacy-rest`
-targets do not provide the runtime execution capability required by these
-bindings. The paired runtime must permit the relay's execution endpoint.
+### 3. Configure the target and explicit package
 
 Copy [examples/targets.example.json](examples/targets.example.json), replace its
-world/origin/relay/client placeholders and set `FOUNDRY_TARGETS_FILE` to the copy's
-absolute path. The example names the target `item-piles-13-demo` and sets
-`writeEnabled: true` for the administrative examples. Credentials are references
-to environment variables, not secrets stored in the JSON file.
+world, Foundry origin and local-bridge URL placeholders, and set
+`FOUNDRY_TARGETS_FILE` to the copy's absolute path. The example uses
+`item-piles-13-demo`, native Socket.IO plus `local-rest-api`, and
+`writeEnabled: false`. It explicitly allowlists `modules/item-piles/13`.
+Credentials are environment-variable references:
 
 ```dotenv
 FOUNDRY_TARGETS_FILE=/absolute/path/item-piles-targets.local.json
-FOUNDRY_DEMO_USERNAME=Your Foundry GM user
+FOUNDRY_DEMO_USERNAME=Your Foundry user
 FOUNDRY_DEMO_PASSWORD=your-world-user-password
-FOUNDRY_DEMO_RELAY_API_KEY=your-relay-key
+FOUNDRY_DEMO_BRIDGE_API_KEY=your-local-bridge-key
 ```
 
 Point the MCP client at `node /absolute/path/foundryvtt-mcp/dist/index.js` with
-those variables. Both connections must be available for a composite target. The
-shared [provider guide](../../../docs/guides/providers-and-targets.md) also covers
-single-target environment configuration and other provider arrangements.
+those variables. Both connections must identify the same world/system and remain
+available. See the [provider guide](../../../docs/guides/providers-and-targets.md)
+for backend configuration.
 
-**The execution runtime must be a GM for writes.** The native connection and
-paired runtime can use different accounts, so a native GM login alone does not
-satisfy this condition. Item Piles' public mutation APIs delegate to a GM and do
-not generally enforce the player UI's ownership, distance or vault rules. This
-is an administrative interface. Non-GM reads require OBSERVER permission on each
-requested document.
+This config connects real core/read APIs; it does not implement this package's
+named operations. To activate a read, a separately configured backend must
+implement its exact `module.item-piles.13.<operation>` name and
+`#probe`. The local bridge and ThreeHats do not provide those names. Mutating
+adapter contracts below remain unavailable through MCP, regardless of native GM
+login or `writeEnabled`. Their fixture permission checks document requirements
+for a future implementation, not an enabled remote write path.
 
 ### 4. Check discovery
 
 Call `list_targets`, then `get_target_status` and `list_modules` with
 `{"target_id":"item-piles-13-demo"}`. Check identity, module version and operation
-availability. Each operation probes its required methods separately. New
-operations require the exact inspected 3.3.4 contract; the original `get_items`
-remains capability-based on older versions.
+availability. Also inspect `list_operations`. The host applies the declared
+3.3.4 range to all operations, including original `get_items`. A read activates
+only if the backend implements its named operation and probe. The generated
+legacy probe remains unchanged, but cannot widen the host's range or provider
+gates.
 
 ## First call and response
 
-The public name preserves the upstream hyphen: `module_item-piles_<operation>`.
+The operation identifier preserves the upstream hyphen:
+`module_item-piles_<operation>`. After `list_operations` reports the read available,
+call it through `read_operation`:
 
 ```json
 {
-  "name": "module_item-piles_get_items",
+  "name": "read_operation",
   "arguments": {
     "target_id": "item-piles-13-demo",
-    "actor_uuid": "Actor.REPLACE_WITH_ACTOR_ID"
+    "operation": "module_item-piles_get_items",
+    "arguments": { "actor_uuid": "Actor.REPLACE_WITH_ACTOR_ID" }
   }
 }
 ```
@@ -151,8 +172,8 @@ The operation result retains the original array contract:
 ```
 
 The host wraps it in structured MCP output with `target_id`, `world_id`,
-`session_generation` and `result`. `target_id` selects a configured connection and
-is removed before input validation. With multiple configured targets it
+`session_generation` and `result`. `target_id` selects a configured connection;
+only inner `arguments` enter package validation. With multiple configured targets it
 is mandatory. `target_uuid`, in contrast, identifies a destination inside that
 selected world.
 
@@ -161,7 +182,10 @@ Actor. Legacy `get_items` still requires an Actor UUID. Selection `item_id` valu
 are exact embedded IDs on the source Actor, not names or UUIDs. Templates use
 `item_uuid`, including readable compendium Item UUIDs.
 
-## Complete workflows
+## Reference workflows
+
+These preserve the package's original mutation contract scenarios. They are not
+executable through the current read-only adapter interface.
 
 [examples/workflows.md](examples/workflows.md) explains five end-to-end flows:
 
@@ -171,8 +195,10 @@ are exact embedded IDs on the source Actor, not names or UUIDs. Templates use
 4. Populate loot from a RollTable, configure sharing and split it among explicit actors.
 5. Calculate/transfer currency, combine piles, revert a token and delete a pile token.
 
-[examples/workflows.json](examples/workflows.json) contains the corresponding MCP
-call recipes. They are examples, not an automatic workflow engine. Replace the
+[examples/workflows.json](examples/workflows.json) contains the original
+direct-tool-shaped contract recipes used by fixtures. They are not current MCP
+requests. Available reads use the shared wrapper above; mutation recipes remain
+unavailable. Replace the
 placeholder IDs using preceding results. An added or merged item can receive a
 different ID on its destination.
 
@@ -182,7 +208,7 @@ token, its effective Actor differs from the base Actor. Use **`result.actor_uuid
 for subsequent inventory calls** and `result.token_uuid` for token-specific work.
 Then call `add_items` and read the resulting inventory.
 
-## Operation catalog
+## Operation contract catalog
 
 All names below have the `module_item-piles_` prefix. The manifest contains the
 complete machine-readable schemas.
@@ -214,9 +240,10 @@ complete machine-readable schemas.
 Configuration includes appearance, container state, sharing, merchant price
 modifiers/infinite stock/opening times and vault dimensions/access/logging.
 Merchant table definitions and custom item prices can be configured in Item Piles'
-own UI; MCP uses those definitions through the public refresh, roll and trade APIs.
+own UI; the reference contracts use those definitions through upstream refresh,
+roll and trade APIs. Those mutating contracts are not exposed by current MCP dispatch.
 
-## Important execution semantics
+## Reference binding semantics
 
 - **No automatic retry after an uncertain write.** False/missing/malformed mutation
   results, failed postconditions and exceptions after invocation become
@@ -271,10 +298,12 @@ and validates the recipes.
 
 Full project checks also require the declared development dependencies. Offline
 tests do not contact Foundry. For live verification, use dedicated test actors and
-a scene, run the documented workflows, verify both sides of each transfer, hook
-cancellation and vault capacity, then record exact Foundry/module/system/relay
-versions. Keep the adapter experimental and the live matrix empty until that has
-actually been done.
+a scene plus a backend implementing the selected read/probe names. Record exact
+Foundry/module/system/provider versions only after real reads succeed. Transaction,
+transfer, hook-cancellation and vault mutation recipes require a separately
+implemented and reviewed write path; they are not current MCP adapter smoke
+procedures. Keep range verification null and the live matrix empty until actual
+live checks have been performed.
 
 ### Package layout and reuse
 
@@ -296,6 +325,8 @@ substantial module or system without adding module-specific provider branches.
 ## Compatibility with adapter 0.1.0
 
 The `module_item-piles_get_items` name, `actor_uuid` input, five-field item DTO and
-original binding/probe paths are retained. New tools are additive and gated
-individually. Reads enforce document permissions and finite JSON data. Core tools,
-provider selection and target-routing contracts are not renamed.
+original binding/probe paths are retained as package contracts. Current MCP uses
+`list_operations` / `read_operation` instead of a separate tool per identifier.
+All reads additionally require the explicit package allowlist, declared version
+ranges and implemented provider names/probes. Mutation contracts remain
+unavailable. Generic core tools and target-routing names are retained.

@@ -20,8 +20,8 @@ The regular repository test workflow runs build, script typechecking, Vitest, st
 - Different `target_id` values must not share mutable world data, credentials or integration state; identical upstream document IDs must remain isolated.
 - `ToolCatalog` must apply consistent rules in `tools/list` and `tools/call`. Test offline targets, unavailable capabilities, single/multiple target ambiguity, read-only configuration, conflicting integration schemas and target-qualified resources.
 - Providers must reject stale generations and world/origin changes. A lost write response is `outcome_unknown`, not permission to retry.
-- Test runtime probes, JSON Schema validation, arbitrary source-ID preservation, binding execution, missing packages and manager cleanup.
-- Test both native Socket.IO `modifyDocument` and paired relay document execution **when the functionality exists**. Remote APIs are not interchangeable.
+- Test runtime probes, JSON Schema validation, arbitrary source-ID preservation, named dispatch, explicit package allowlists, missing packages and manager cleanup.
+- Test native Socket.IO `modifyDocument` and rejection of HTTP/runtime mutations. Test local bridge and ThreeHats against their separate real-shaped HTTP contracts; remote APIs are not interchangeable.
 - Cache/query behavior includes incremental document broadcasts, explicit refresh, world-content search and plain-text excerpts.
 - Cover both single v13-style acknowledgements and v14 `{ results: [...] }` acknowledgements, including errors in side-effect responses and `modifyDocumentBatch` broadcasts.
 - Optional legacy REST augmentation belongs to one Socket.IO target. Cover read fallback and bridge cooldowns without changing another target's capabilities, credentials or write path.

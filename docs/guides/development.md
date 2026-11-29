@@ -4,7 +4,7 @@ This guide describes the target-scoped provider/session architecture on `feat/mu
 
 ## Start here when continuing the project
 
-**Handoff updated: 2026-11-22.** This is the canonical development/handoff document.
+**Handoff updated: 2026-11-29.** This is the canonical development/handoff document.
 The implementation is an experimental architecture under review. Local test
 success, an inspected upstream release and a populated directory are separate
 from live compatibility or readiness to merge.
@@ -26,17 +26,21 @@ contains dated results and remaining validation gaps.
 | Area | Implemented behavior |
 |---|---|
 | Target ownership | One active world and one system per target, with independently evaluated modules; several targets can coexist |
-| Providers | Explicit native, historical REST, paired runtime REST and composite paths with distinct capabilities |
+| Providers | Native Socket.IO, historical REST, local bridge, ThreeHats, explicit custom named HTTP, trusted local plugins and composite paths with distinct capabilities |
 | Integration layout | Self-contained `systems/<id>/<generation>/` and `modules/<id>/<generation>/` packages |
 | Variant selection | Exact Foundry generation, then installed identity/version, runtime capability, readiness and permission checks |
-| Public names | `system_{id}_{operation}` and `module_{id}_{operation}`, preserving the upstream ID |
-| External adapters | Filesystem discovery and an offline scaffold; no central module/system dispatch registry |
-| Compatibility migration | Legacy flat packages without generation metadata remain readable; mixed flat/numeric layouts are rejected |
-| Core/system/module coexistence | Explicit contracts and current runtime methods; no global precedence or automatic mutation fallback |
+| Public interface | A compact `list_operations` / `read_operation` surface; target-local operation IDs preserve exact upstream IDs |
+| External adapters | Explicit per-target IDs and locations in `integrationPackages`; separate offline discovery/scaffold, no hardcoded list of package IDs |
+| Compatibility migration | Foundry/upstream `minimum` / `verified` / `maximum` ranges; flat layout remains explicit opt-in, mixed flat/numeric layouts are rejected |
+| Core/system/module coexistence | Core reads/projections stay usable without executable adapters; named adapter reads require provider implementation; native core writes use Socket.IO |
 | Verification state | Experimental; no shipped variant has a live-tested compatibility matrix |
 
 The six bundled packages are examples of the contract, not a closed list of
-identities supported by the loader. Generation 15 and later can follow the same
+identities supported by the loader. Their operation counts describe package contracts,
+not independently advertised MCP tools or currently implemented bridge routes.
+Local bridge and ThreeHats providers do not implement the bundled package
+operation/probe names; an explicitly registered backend must supply them. Adapter
+mutations remain unavailable through the public interface. Generation 15 and later can follow the same
 layout once a separate compatible implementation is supplied. No generation-15
 adapter or live support is established by the current directory convention.
 
@@ -65,7 +69,7 @@ reference for an older directory.
 | Question | Starting points |
 |---|---|
 | How does a target bind to a world and survive refresh/reconnection? | `src/sessions/session.ts`, `src/sessions/manager.ts`, `src/providers/operation-context.ts` |
-| Which transport actually executes an operation? | `src/providers/types.ts`, `factory.ts`, `document-provider.ts`, `rest-api.ts`, `composite.ts` |
+| Which transport actually executes an operation? | `src/providers/types.ts`, `factory.ts`, `registry.ts`, `document-provider.ts`, `local-rest-api.ts`, `threehats.ts`, `rest-api.ts`, `composite.ts` |
 | How are manifests and variants selected? | `src/integrations/manifest.ts`, `manager.ts`, `types.ts` |
 | How is a binding called and fenced? | `src/integrations/manager.ts`, `src/providers/operation-context.ts` |
 | Which tool/schema is public across multiple targets? | `src/tools/catalog.ts` and its catalog/protocol/schema tests |
@@ -80,36 +84,45 @@ reference for an older directory.
   identifies our implementation. A session-generation counter is a different
   concept used to invalidate stale work.
 - **Never borrow an adjacent generation.** Unknown/missing variants withhold their
-  tools. A malformed unselected variant remains diagnostic without activating it.
+  operations. A malformed unselected variant remains diagnostic without activating it.
   Package runtime/build resources must not depend on sibling generations.
-- **Apply declared version restrictions consistently.** Core projections must
-  respect the manifest's Foundry/system filters as well as its generation, even
-  on cache hits. Missing required version information keeps generic core data.
+- **Separate core data from adapter execution.** Executable operations must pass
+  the configured allowlist, Foundry/upstream ranges and provider/probe gates.
+  Display projections validate identity and generation independently of optional
+  adapter execution. Preserve core HP/AC mapping and generic raw-data fallback.
   Composite connections must reject known, different Foundry generations.
 - **Keep the public contract stable.** Do not normalize IDs or change the original
-  raw-read schemas silently. Different generations may implement the same tool,
-  but incompatible schemas across active targets are withheld by the catalog.
+  raw-read schemas silently. Different generations may implement the same
+  operation with different schemas. Resolve and validate the requested target's
+  schema through the operation index; do not create a global schema conflict.
 - **Choose effects explicitly.** A core HP patch, system damage workflow and module
   transaction are different operations. Use current runtime instances so wrappers
   participate; do not bypass them through a captured base prototype.
 - **Classify side effects honestly.** Chat-producing/resource-consuming rolls and
-  mutations require `readOnly: false`, target write permission and runtime checks.
-  Returned roll details must respect actual message visibility, including wrapper
-  changes that disagree with system-specific flags.
+  mutations remain `readOnly: false` in package contracts. The public named-read
+  interface cannot dispatch them. Supported core writes require target opt-in
+  and native Socket.IO. Keep runtime ownership/message-visibility checks in
+  contract fixtures; their presence does not establish a supported write route.
 - **Fence uncertain work.** Preserve the originating target/session/callback token.
   `outcome_unknown` is not permission to retry, switch provider or perform a
   substitute core write. An interrupted request may already have changed Foundry.
-- **Separate evidence.** Empty compatibility arrays impose no extra exact-version
-  filter; they do not certify compatibility. Keep `tested: []` and
-  `verifiedAt: null` until the corresponding live checks actually occur.
+- **Separate evidence.** Declare deliberate numeric version bounds. Keep both
+  range `verified` values absent/null, `tested: []` and `upstream.verifiedAt: null`
+  until the corresponding live checks occur. Inspected upstream source and
+  upstream's own Foundry verification are separate from adapter verification.
+- **Keep provider instances isolated.** Every target needs a fresh provider with
+  its own state. Exact local plugin paths are explicitly configured; factories
+  returning a shared singleton are rejected. Multi-target configuration requires
+  expected world IDs; routing never chooses whichever world happens to respond.
 
-### Latest review and evidence
+### Historical review and evidence — 2026-11-22
 
-The follow-up to `742751d` corrected three boundaries: core projections now honor
-manifest version restrictions on every use, composite connections reject known
-different Foundry generations, and PF2e roll results respect the actual chat
-message's visibility when it disagrees with system-specific flags. The PF2e
-generation-14 adapter is now `0.2.1`; its upstream baseline remains `8.7.1`.
+The follow-up to `742751d` applied manifest execution restrictions to core
+projections, rejected differing known composite generations, and corrected PF2e
+chat-result visibility. The current revision deliberately separates core display
+projections from adapter execution restrictions to preserve generic core behavior.
+The composite/visibility checks remain relevant. The PF2e generation-14 adapter
+is `0.2.1`; its upstream baseline remains `8.7.1`.
 
 The final local pass on **2026-11-22** used Node **24.22.3** and Python **3.12.14**.
 The Python tier was removed afterwards; the table records the historical baseline.
@@ -134,19 +147,20 @@ operation schemas or adapter versions.
 
 ### Next work should resolve these gaps
 
-The immediate validation gap is the full host toolchain and installed runtime,
-followed by live tests against the pinned Foundry/system/module combinations.
-The current local environment lacks project dependencies and built `dist`;
-recheck that fact in a new environment instead of carrying it forward as a rule.
-Node 18+ is the declared runtime range; the recorded offline checks used Node 24,
-so those checks do not establish the minimum-version matrix.
+Run the full host gates and installed-runtime checks for the actual revision,
+then record results in the dated implementation record. A past environment's
+missing dependencies are not a permanent project limitation. Live compatibility
+still requires an actual licensed Foundry world, the selected system/module and
+an implemented provider route; fixture servers and schema tests do not provide
+that evidence. Node 18+ remains the package's declared runtime range; Node 24
+checks alone do not establish the entire minimum-version matrix.
 
-Architecture questions remain open: handling incompatible upstream releases
-within one Foundry generation, the long-term flat-layout migration policy,
-cross-target schema versioning, external adapter update/trust/dependency
-management, generated-file review cost and whether fixed JavaScript bindings remain
-the right extension boundary. A semantic intent resolver is only a proposal; no
-automatic core/system/module preference engine is implemented.
+Remaining design work includes concrete implementations of package read names
+for each backend, incompatible upstream releases within one Foundry generation,
+flat-layout retirement, external package/provider trust and update management,
+and generated-contract review cost. Cross-target schema selection is already
+local to each target. A semantic intent resolver remains a proposal; no automatic
+core/system/module preference engine is implemented.
 
 For the next change, identify the affected boundary first, read its contract and
 tests, make a narrow change, regenerate affected packages and record the checks
@@ -171,7 +185,7 @@ is not evidence that upstream has no releases.
 | `src/index.ts`, `src/tools/catalog.ts` | MCP startup/shutdown, discovery, calls and resources |
 | `src/sessions/` | Target resolution, lifecycle, identity and operation queue |
 | `src/providers/`, `src/diagnostics/` | Transport, core ports, world cache, execution and scoped diagnostics |
-| `src/integrations/` | Manifest validation, selection, probes and binding execution |
+| `src/integrations/` | Allowlist loading, manifest/range validation, selection, probes and named read dispatch |
 | `systems/<id>/<generation>/`, `modules/<id>/<generation>/` | Independent game-system and module packages |
 | `src/config/` | Environment migration, explicit target schemas, credentials and routing IDs |
 | `src/foundry/` | Authentication, data types and generic cache/search helpers |
@@ -187,28 +201,34 @@ before dispatch and verify it again immediately before constructing the response
 `BaseTool` and `ToolRegistry` normalize old `foundryClient` contexts to the same
 provider instance. Keep this adapter at the extension boundary.
 
-Supported provider kinds are `socketio`, `legacy-rest` (the historical `/api/*` bridge), `rest-api` (paired ThreeHats runtime relay) and `composite` (native core plus relay execution). Their capabilities are not interchangeable and there is no fallback between providers after a failed mutation.
+Supported built-ins are `socketio`, `legacy-rest`, `local-rest-api`, `threehats`
+and `rest-api`. The latter requires an explicitly implemented custom
+`foundry-mcp-named-v1` endpoint; it is not an alias for ThreeHats. `external`
+registers a trusted local provider module, and `composite` combines native core
+with a named-read backend. Their capabilities differ, and failed operations do
+not switch providers. See the provider guide for each actual upstream contract.
+There is no Python runtime or arbitrary JavaScript execution transport.
 
 ## Add or change a core MCP tool
 
 1. Add/update its JSON input schema in `src/tools/definitions.ts` and add tests for the contract.
 2. Implement the handler under `src/tools/handlers/` using `FoundryCore`, without constructing a new client or changing a global active world.
 3. Wire dispatch in `src/tools/router.ts` and test routing/error handling.
-4. Review `src/tools/catalog.ts` for required capability, read/write classification, system gating, discovery and execution checks. Tool listing and invocation must enforce the **same** target-local policy; unknown operations must not default to writable/available.
-5. Keep `src/tools/availability.ts` and its legacy-transport contract tests consistent where relevant. It is **not** the server's target-aware discovery/dispatch implementation.
+4. Register capabilities and read/write classification in `src/foundry/capabilities.ts`, the shared source for discovery and execution. Review target-local provider support in `src/tools/catalog.ts`; unknown operations must fail closed.
+5. Keep `src/tools/availability.ts` and its legacy-transport tests consistent with that shared registry. Provider `supportsTool` can narrow real backend support; it does not replace capability/write checks.
 6. Cover offline targets, multiple target IDs, disabled writes, capability mismatch, stale generations and result provenance in catalog/session tests.
 
 For resources, update `src/tools/resources.ts` and the corresponding capability/routing logic in `src/tools/catalog.ts` / `src/tools/router.ts`. Public resources are target-qualified (`foundry://targets/<target_id>/actors`); unqualified aliases only work when exactly one target is configured.
 
 ## Add a provider or change transport behavior
 
-- Define/extend the `FoundryCore` and `FoundryProvider` ports in `src/providers/types.ts` and add the backend to `src/providers/factory.ts`.
+- Implement `FoundryCore` / `FoundryProvider` from `src/providers/types.ts`. A new trusted backend can export a version-1 `providerPlugin` from an exact local file configured through `external`; no central factory edit is needed. Add a built-in to `factory.ts` only when maintaining it in this repository.
 - Validate configuration in `src/config/targets.ts`; a target ID is not a remote world ID or a relay client ID.
 - Give each connection its own lifecycle, cache, identity checks, capability set and generation handling. Do not return results from an obsolete connection.
 - Use `src/providers/operation-context.ts` at dispatch boundaries: check the originating operation immediately before sending and track the actual local provider request until it settles. Multi-step methods and callbacks must retain the original context; capturing a fresh generation for each send is insufficient.
-- Keep the target queue occupied by tracked provider work after a public worker failure. Lifecycle replacement may invalidate the old generation, but cannot roll back completed remote steps or prove remote cancellation after a timeout.
+- Keep the target queue occupied by tracked provider work after an operation failure. Lifecycle replacement may invalidate the old generation, but cannot roll back completed remote steps or prove remote cancellation after a timeout.
 - Make connection/authentication stages bounded and abortable, and share cleanup completion across concurrent `close()` calls. Never admit a missing/blank world ID as a session identity.
-- Preserve the distinction between the native Socket.IO document protocol and relay-executed Foundry document APIs. Never replay uncertain writes automatically; report `outcome_unknown` and require inspection.
+- Keep external/HTTP execution named and read-only. Supported core document mutations use native Socket.IO. Never replay uncertain writes automatically; report `outcome_unknown` and require inspection.
 - Validate mutation acknowledgement envelopes/results before returning success. Update supported journal-page broadcasts and mark cached changes stale when they cannot be applied safely.
 - Keep system-specific projections in `systems/<system-id>/<generation>/actor-projection.json`. Pass the target's actual Foundry version to projection/validation helpers; never borrow a descriptor from another generation.
 - Add provider, session and protocol regression tests. Live compatibility with a specific Foundry version requires an actual world test; mocked or fake-relay tests cannot establish it.
@@ -217,10 +237,10 @@ For resources, update `src/tools/resources.ts` and the corresponding capability/
 
 1. Put a trusted, self-contained package in `systems/<upstream-id>/<generation>/` or `modules/<upstream-id>/<generation>/`, preserving the exact upstream ID. `npm run create:integration -- --kind module --id example-module --foundry 14` creates an unavailable starting skeleton.
 2. Supply `manifest.json` with matching numeric `foundryGeneration`, `README.md`, fixed JS bindings/probes and package tests. Validate the contract using `src/integrations/manifest.ts`.
-3. Use the shared `src/integrations/manager.ts` infrastructure; one integration manager is scoped to each target and evaluates the bindings directly in the Node host. Credentials and provider selection never reach package code.
-4. Expose names as `system_{id}_{operation}` or `module_{id}_{operation}`. Never normalize hyphens, silently overwrite conflicting schemas or expose arbitrary JS execution as an MCP tool.
-5. Probe the actual runtime API, return JSON-safe DTOs, validate inputs/outputs, and only advertise an operation while its target and provider can execute it.
-6. Record the latest compatible upstream source for that Foundry generation, the separate adapter version and actual live-tested combinations. Keep experimental status until live verification is performed.
+3. Add the exact ID/location to each intended target's `integrationPackages`. The shared manager loads only that allowlist and dispatches names; it never evaluates package source in the Node request path.
+4. Use operation identifiers `system_{id}_{operation}` or `module_{id}_{operation}` inside the compact index/read tools. Never normalize hyphens, merge target schemas or expose arbitrary execution.
+5. Implement the corresponding versioned name and `#probe` independently in the provider/backend. Built-in local bridge and ThreeHats APIs do not automatically gain those routes. Advertise reads only when both names, runtime readiness and version bounds agree.
+6. Declare Foundry/upstream `minimum`, `maximum` and honest nullable `verified` fields. Record the inspected source separately from live-tested combinations; source review alone leaves experimental verification empty.
 
 The system and module packages keep authored registries, domain handlers and
 helper factories under their generation's `src/` directory. Run
@@ -239,9 +259,10 @@ belongs to the host's Zod/Ajv checks and Vitest/installed-runtime tests; the bas
 checker is not a replacement for those gates. Installing an adapter also does
 not install its upstream Foundry package or any external dependencies.
 
-Copying a complete external generation directory is sufficient for discovery.
-Do not import a sibling generation's source. Refresh/reconnect after installation,
-and check selected/available generations in integration status. Legacy flat
+Copying a complete directory makes it eligible for offline package inspection;
+runtime loading additionally requires an explicit target allowlist and implemented
+provider operation/probe names. Do not import a sibling generation's source.
+Refresh/reconnect after configuration changes and inspect selected generations. Legacy flat
 packages without generation metadata remain loadable only when not mixed with
 numeric variants for the same ID. Test missing/unknown generations, per-target
 selection, nonselected broken variants and same-generation name collisions.
@@ -253,8 +274,8 @@ fall back to a generic core patch. Call the actual runtime object, without
 bypassing module wrappers through a captured prototype.
 
 Runtime package errors must remain local to their package; keep strict loader
-validation available for development and smoke checks. A closed worker must not
-restart from a delayed callback. Include wrapped-output schema tests for local
+validation available through explicit offline discovery and smoke checks. A
+closed operation context must not dispatch again from a delayed callback. Include wrapped-output schema tests for local
 references, recursive roots and nested resource IDs: validation of the unwrapped
 operation result alone does not prove the MCP output contract.
 
