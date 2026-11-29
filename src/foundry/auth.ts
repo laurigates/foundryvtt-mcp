@@ -57,6 +57,91 @@ export function socketOrigin(baseUrl: string): string {
   return new URL(baseUrl).origin;
 }
 
+function invalidSessionCookie(): never {
+  // Cookie values are credentials and must not appear in diagnostics or causes.
+  throw new Error('Invalid or cleared session cookie returned from /join');
+}
+
+/** Undefined means no session cookie was set; an explicit invalidation never falls back. */
+function sessionCookieFromHeader(header: unknown): string | undefined {
+  if (header === undefined) {
+    return undefined;
+  }
+  const headers: unknown[] = Array.isArray(header) ? header : [header];
+  let session: string | undefined;
+  for (const line of headers) {
+    if (
+      typeof line !== 'string' ||
+      !line.trim() ||
+      [...line].some((character) => {
+        const code = character.charCodeAt(0);
+        return (code < 32 && code !== 9) || code === 127;
+      })
+    ) {
+      invalidSessionCookie();
+    }
+    // Axios normally supplies separate Set-Cookie strings. Also accept a
+    // combined header without splitting the comma inside an Expires date.
+    const cookies = line.split(/,(?=\s*[^\s=;,]+\s*(?:=|;|$))/);
+    for (const cookie of cookies) {
+      const [pair = '', ...attributes] = cookie.split(';');
+      const separator = pair.indexOf('=');
+      const name = (separator < 0 ? pair : pair.slice(0, separator)).trim();
+      if (name !== 'session') {
+        continue;
+      }
+      if (separator < 0 || session !== undefined) {
+        // Multiple exact session cookies may have different scopes. Do not
+        // choose one arbitrarily or revive an earlier, invalidated session.
+        invalidSessionCookie();
+      }
+      let value = pair.slice(separator + 1).trim();
+      if (value.startsWith('"') && value.endsWith('"')) {
+        value = value.slice(1, -1);
+      }
+      if (
+        !value ||
+        [...value].some((character) => {
+          const code = character.charCodeAt(0);
+          return code < 0x21 || code > 0x7e || ['"', ',', ';', '\\'].includes(character);
+        })
+      ) {
+        invalidSessionCookie();
+      }
+      const lifetime = new Map<string, string>();
+      for (const attribute of attributes) {
+        const delimiter = attribute.indexOf('=');
+        const key = (delimiter < 0 ? attribute : attribute.slice(0, delimiter))
+          .trim()
+          .toLowerCase();
+        if (key !== 'max-age' && key !== 'expires') {
+          continue;
+        }
+        if (delimiter < 0 || lifetime.has(key)) {
+          invalidSessionCookie();
+        }
+        lifetime.set(key, attribute.slice(delimiter + 1).trim());
+      }
+      const maxAge = lifetime.get('max-age');
+      if (
+        maxAge !== undefined &&
+        (!/^-?\d+$/.test(maxAge) || !Number.isFinite(Number(maxAge)) || Number(maxAge) <= 0)
+      ) {
+        invalidSessionCookie();
+      }
+      const expires = lifetime.get('expires');
+      if (expires !== undefined) {
+        const expiration = Date.parse(expires);
+        if (!Number.isFinite(expiration) || (maxAge === undefined && expiration <= Date.now())) {
+          invalidSessionCookie();
+        }
+      }
+      session = value;
+    }
+  }
+  return session;
+}
+
 /**
  * Extracts the session cookie value from a GET /join response.
  */
@@ -67,19 +152,13 @@ async function getSessionCookie(baseUrl: string): Promise<string> {
     maxRedirects: 0,
   });
 
-  const cookies = res.headers['set-cookie'];
-  if (!cookies) {
+  const session = sessionCookieFromHeader(res.headers?.['set-cookie']);
+  if (session === undefined) {
     throw new Error('No session cookie returned from /join');
   }
 
-  const cookieString = Array.isArray(cookies) ? cookies.join(' ') : cookies;
-  const match = cookieString.match(/session=([^;]+)/);
-  if (!match?.[1]) {
-    throw new Error('Could not extract session cookie from response');
-  }
-
   logger.debug('Session cookie obtained');
-  return match[1];
+  return session;
 }
 
 /**
@@ -230,6 +309,9 @@ export async function authenticateFoundry(
     throw new Error(`FoundryVTT authentication failed (HTTP ${joinRes.status}): ${msg}`);
   }
 
+  // Foundry can rotate and invalidate the guest session during a successful
+  // login. Reconnect using that new cookie; older responses may set none.
+  const authenticatedSession = sessionCookieFromHeader(joinRes.headers?.['set-cookie']) ?? session;
   logger.info('FoundryVTT authentication successful', { userId });
-  return { session, userId };
+  return { session: authenticatedSession, userId };
 }
