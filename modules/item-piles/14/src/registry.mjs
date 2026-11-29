@@ -24,7 +24,6 @@ export const metadata = Object.freeze({
     updatedAt: '2026-07-18',
     verifiedAt: null,
   },
-  // Version restrictions for new operations live in the runtime/probes so the
-  // existing get_items operation keeps its capability-based compatibility.
-  compatibility: { foundryVersions: ['14'], integrationVersions: [], tested: [] },
+  // Source-baseline support bounds are conservative; runtime probes remain required.
+  compatibility: { foundry: { minimum: '14', verified: null, maximum: '14' }, upstream: { minimum: '3.3.4', verified: null, maximum: '3.3.4' }, tested: [] },
 });

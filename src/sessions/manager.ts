@@ -20,11 +20,19 @@ export class FoundrySessionManager {
     if (targets.length === 0) {
       throw new SessionError('no_targets', 'At least one Foundry target is required');
     }
+    const providers = new Set<FoundryProvider>();
     for (const target of targets) {
       if (this.sessions.has(target.id)) {
         throw new SessionError('duplicate_target', `Duplicate target ID: ${target.id}`);
       }
       const provider = (options.providerFactory ?? createProvider)(target.provider);
+      if (providers.has(provider)) {
+        throw new SessionError(
+          'shared_provider',
+          'Each target requires its own provider instance; shared connections and caches are not allowed',
+        );
+      }
+      providers.add(provider);
       this.sessions.set(target.id, new FoundrySession(target, provider, options));
     }
   }

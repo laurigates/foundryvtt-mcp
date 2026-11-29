@@ -83,6 +83,99 @@ afterEach(async () => {
 });
 
 describe('FoundrySessionManager', () => {
+  it('rejects a factory that shares one connection and cache across target sessions', () => {
+    const shared = fakeProvider('shared');
+    expect(
+      () =>
+        new FoundrySessionManager([target('a'), target('b')], {
+          providerFactory: () => shared.provider,
+          integrationFactory: integrationStub,
+          monitorIntervalMs: 0,
+        }),
+    ).toThrow(/own provider instance/);
+    expect(shared.provider.connect).not.toHaveBeenCalled();
+  });
+
+  it('reports distinct configured provider identities without exposing settings', () => {
+    const local: TargetConfig = {
+      ...target('local'),
+      provider: {
+        kind: 'local-rest-api',
+        baseUrl: 'https://private-local.test',
+        apiKey: 'private-local-key',
+      },
+    };
+    const relay: TargetConfig = {
+      ...target('relay'),
+      provider: {
+        kind: 'threehats',
+        relayUrl: 'https://private-relay.test',
+        apiKey: 'private-relay-key',
+        clientId: 'private-client',
+      },
+    };
+    const external: TargetConfig = {
+      ...target('external'),
+      provider: {
+        kind: 'external',
+        id: 'another-backend',
+        modulePath: '/private/provider.mjs',
+        options: {},
+      },
+    };
+    const manager = new FoundrySessionManager([local, relay, external], {
+      providerFactory: () => fakeProvider('world').provider,
+      integrationFactory: integrationStub,
+      monitorIntervalMs: 0,
+    });
+    managers.push(manager);
+    expect(manager.list().map((entry) => entry.providerDetails)).toEqual([
+      { kind: 'local-rest-api', id: 'local-rest-api', label: 'Foundry Local REST API' },
+      { kind: 'threehats', id: 'threehats', label: 'ThreeHats REST relay' },
+      { kind: 'external', id: 'another-backend', label: 'External provider: another-backend' },
+    ]);
+    expect(JSON.stringify(manager.list())).not.toContain('private-');
+    expect(JSON.stringify(manager.list())).not.toContain('/private/');
+  });
+
+  it('redacts optional bridge credentials from both connection and integration diagnostics', async () => {
+    const settings: TargetConfig = {
+      ...target('private'),
+      provider: {
+        kind: 'socketio',
+        baseUrl: 'http://private.test',
+        restApiKey: 'fixture-private-bridge-key',
+      },
+    };
+    const fake = fakeProvider('private');
+    fake.provider.connect = async () => {
+      throw new Error('Rejected fixture-private-bridge-key');
+    };
+    const integrations = integrationStub();
+    integrations.list = () => [
+      {
+        kind: 'module',
+        id: 'fixture',
+        adapterVersion: 'test',
+        state: 'error',
+        reason: 'Rejected fixture-private-bridge-key',
+        variantErrors: [{ reason: 'Rejected fixture-private-bridge-key' }],
+        operations: [
+          { name: 'fixture', available: false, reason: 'Rejected fixture-private-bridge-key' },
+        ],
+      },
+    ];
+    const manager = new FoundrySessionManager([settings], {
+      providerFactory: () => fake.provider,
+      integrationFactory: () => integrations,
+      monitorIntervalMs: 0,
+    });
+    managers.push(manager);
+    await manager.start();
+    expect(manager.list()[0]?.error).toBe('Rejected [redacted]');
+    expect(JSON.stringify(manager.list())).not.toContain('fixture-private-bridge-key');
+  });
+
   it('routes identical document IDs through independent providers', async () => {
     const a = fakeProvider('world-a');
     const b = fakeProvider('world-b');

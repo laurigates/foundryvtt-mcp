@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { IntegrationManager } from '../manager.js';
-import { type IntegrationLoadFailure, loadIntegrations } from '../manifest.js';
+import { discoverIntegrations, type IntegrationLoadFailure } from '../manifest.js';
 import {
   type IntegrationEnvironment,
   type IntegrationKind,
@@ -62,7 +62,7 @@ async function fixture(
     updatedAt: '2026-11-22',
     status: 'experimental',
     upstream: { repository: null, reference: null, updatedAt: null, verifiedAt: null },
-    compatibility: { foundryVersions: [], integrationVersions: [], tested: [] },
+    compatibility: { foundry: {}, upstream: {}, tested: [] },
     operations: [definition, ...(writes ? [{ ...definition, id: 'write', readOnly: false }] : [])],
   };
   await Promise.all([
@@ -104,7 +104,7 @@ describe('generation-specific integration discovery', () => {
     const root = await fixtureRoot();
     await fixture(root, 'fixture', 13);
     await fixture(root, 'fixture', 14);
-    const packages = await loadIntegrations(root);
+    const packages = await discoverIntegrations(root);
     expect(packages.map((entry) => entry.manifest.foundryGeneration)).toEqual([13, 14]);
     expect(packages.every((entry) => entry.manifest.id === 'fixture')).toBe(true);
   });
@@ -144,13 +144,13 @@ describe('generation-specific integration discovery', () => {
     const root = await fixtureRoot();
     const directory = await fixture(root, 'fixture', 14);
     await changeManifest(directory, edit);
-    await expect(loadIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
+    await expect(discoverIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
   });
 
   it('rejects generation directories below the supported minimum', async () => {
     const root = await fixtureRoot();
     await fixture(root, 'fixture', 12);
-    await expect(loadIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
+    await expect(discoverIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
   });
 
   it('does not accept generation metadata in the legacy flat location', async () => {
@@ -159,7 +159,7 @@ describe('generation-specific integration discovery', () => {
     await changeManifest(directory, (manifest) => {
       manifest.foundryGeneration = 14;
     });
-    await expect(loadIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
+    await expect(discoverIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
   });
 
   it('rejects an ambiguous flat/versioned identity without choosing either layout', async () => {
@@ -167,12 +167,12 @@ describe('generation-specific integration discovery', () => {
     await fixture(root, 'fixture');
     await fixture(root, 'fixture', 14);
     const failures: IntegrationLoadFailure[] = [];
-    expect(await loadIntegrations(root, { onError: (failure) => failures.push(failure) })).toEqual(
-      [],
-    );
+    expect(
+      await discoverIntegrations(root, { onError: (failure) => failures.push(failure) }),
+    ).toEqual([]);
     expect(failures).toHaveLength(1);
     expect(failures[0]?.error.code).toBe('ambiguous_layout');
-    await expect(loadIntegrations(root)).rejects.toMatchObject({ code: 'ambiguous_layout' });
+    await expect(discoverIntegrations(root)).rejects.toMatchObject({ code: 'ambiguous_layout' });
   });
 
   it('withholds colliding owners only in the overlapping generation', async () => {
@@ -181,7 +181,9 @@ describe('generation-specific integration discovery', () => {
     await fixture(root, 'alpha_beta', 13);
     await fixture(root, 'alpha_beta', 14);
     const failures: IntegrationLoadFailure[] = [];
-    const packages = await loadIntegrations(root, { onError: (failure) => failures.push(failure) });
+    const packages = await discoverIntegrations(root, {
+      onError: (failure) => failures.push(failure),
+    });
     expect(packages.map((entry) => [entry.manifest.id, entry.manifest.foundryGeneration])).toEqual([
       ['alpha_beta', 14],
     ]);
@@ -199,9 +201,9 @@ describe('generation-specific integration discovery', () => {
     await fixture(root, 'alpha_beta', 13);
     await fixture(root, 'alpha_beta', 14);
     const failures: IntegrationLoadFailure[] = [];
-    expect(await loadIntegrations(root, { onError: (failure) => failures.push(failure) })).toEqual(
-      [],
-    );
+    expect(
+      await discoverIntegrations(root, { onError: (failure) => failures.push(failure) }),
+    ).toEqual([]);
     expect(failures).toHaveLength(3);
     expect(failures.every((failure) => failure.error.code === 'duplicate_tool')).toBe(true);
   });
@@ -215,7 +217,7 @@ describe('generation-specific integration discovery', () => {
       await rm(join(b, file));
       await symlink(join(a, file), join(b, file));
       const failures: IntegrationLoadFailure[] = [];
-      const packages = await loadIntegrations(root, {
+      const packages = await discoverIntegrations(root, {
         onError: (failure) => failures.push(failure),
       });
       expect(packages.map((entry) => entry.manifest.foundryGeneration)).toEqual([13]);
@@ -232,7 +234,9 @@ describe('generation-specific integration discovery', () => {
     await mkdir(join(root, 'modules/fixture'), { recursive: true });
     await symlink(outside, join(root, 'modules/fixture/14'));
     const failures: IntegrationLoadFailure[] = [];
-    const packages = await loadIntegrations(root, { onError: (failure) => failures.push(failure) });
+    const packages = await discoverIntegrations(root, {
+      onError: (failure) => failures.push(failure),
+    });
     expect(packages.map((entry) => entry.manifest.id)).toEqual(['outside']);
     expect(failures[0]).toMatchObject({
       id: 'fixture',
@@ -246,7 +250,9 @@ describe('generation-specific integration discovery', () => {
     const a = await fixture(root, 'fixture', 13);
     await symlink(a, join(root, 'modules/fixture/14'));
     const failures: IntegrationLoadFailure[] = [];
-    const packages = await loadIntegrations(root, { onError: (failure) => failures.push(failure) });
+    const packages = await discoverIntegrations(root, {
+      onError: (failure) => failures.push(failure),
+    });
     expect(packages.map((entry) => entry.manifest.foundryGeneration)).toEqual([13]);
     expect(failures[0]?.error.message).toContain('aliases its expected path');
   });
@@ -257,13 +263,14 @@ describe('target generation selection', () => {
     const root = await fixtureRoot();
     await fixture(root, 'fixture', 13);
     await fixture(root, 'fixture', 14);
-    const scripts: string[] = [];
+    const operations: string[] = [];
     const manager = new IntegrationManager({
       targetId: `target-${generation}`,
       packageRoot: root,
-      execute: async (script, args) => {
-        scripts.push(script);
-        return script.includes('PROBE') ? { ready: true } : { generation, ...args };
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
+      execute: async (operation, args) => {
+        operations.push(operation);
+        return operation.endsWith('#probe') ? { ready: true } : { generation, ...args };
       },
     });
     try {
@@ -278,7 +285,9 @@ describe('target generation selection', () => {
       await expect(
         manager.call('module_fixture_read', { actor_uuid: 'Actor.same' }),
       ).resolves.toEqual({ generation, actor_uuid: 'Actor.same' });
-      expect(scripts.every((script) => script.includes(`VARIANT_${generation}`))).toBe(true);
+      expect(
+        operations.every((operation) => operation.startsWith(`module.fixture.${generation}.`)),
+      ).toBe(true);
     } finally {
       await manager.close();
     }
@@ -297,6 +306,7 @@ describe('target generation selection', () => {
     const manager = new IntegrationManager({
       targetId: 'unsupported-generation',
       packageRoot: root,
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
       execute: async () => {
         probes += 1;
         return { ready: true };
@@ -321,12 +331,13 @@ describe('target generation selection', () => {
   it('accepts a separately supplied generation 15 package instead of borrowing generation 14', async () => {
     const root = await fixtureRoot();
     await fixture(root, 'fixture', 15);
-    const scripts: string[] = [];
+    const operations: string[] = [];
     const manager = new IntegrationManager({
       targetId: 'future',
       packageRoot: root,
-      execute: async (script) => {
-        scripts.push(script);
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
+      execute: async (operation) => {
+        operations.push(operation);
         return { ready: true };
       },
     });
@@ -337,7 +348,9 @@ describe('target generation selection', () => {
         availableGenerations: [15],
         state: 'ready',
       });
-      expect(scripts.every((script) => script.includes('VARIANT_15'))).toBe(true);
+      expect(operations.every((operation) => operation.startsWith('module.fixture.15.'))).toBe(
+        true,
+      );
     } finally {
       await manager.close();
     }
@@ -349,7 +362,9 @@ describe('target generation selection', () => {
     const manager = new IntegrationManager({
       targetId: 'legacy',
       packageRoot: root,
-      execute: async (script) => (script.includes('PROBE') ? { ready: true } : { legacy: true }),
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
+      execute: async (operation) =>
+        operation.endsWith('#probe') ? { ready: true } : { legacy: true },
     });
     try {
       await manager.reconcile(environment('test'));
@@ -371,8 +386,9 @@ describe('target generation selection', () => {
     const manager = new IntegrationManager({
       targetId: 'healthy',
       packageRoot: root,
-      execute: async (script) => {
-        expect(script).toContain('VARIANT_14');
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
+      execute: async (operation) => {
+        expect(operation).toMatch(/^module\.fixture\.14\./);
         return { ready: true };
       },
     });
@@ -402,10 +418,12 @@ describe('target generation selection', () => {
       new IntegrationManager({
         targetId: `target-${generation}`,
         packageRoot: root,
+        packages: [{ kind: 'system', id: 'fixture', path: 'systems/fixture' }],
         writesEnabled,
-        execute: async (script, args, options) => {
-          expect(script).toContain(`VARIANT_${generation}`);
-          if (script.includes('PROBE')) {
+        writeTransport: 'socketio',
+        execute: async (operation, args, options) => {
+          expect(operation).toContain(`.fixture.${generation}.`);
+          if (operation.endsWith('#probe')) {
             return { ready: true };
           }
           calls.push({

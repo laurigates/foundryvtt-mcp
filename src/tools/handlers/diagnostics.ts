@@ -8,7 +8,7 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { DiagnosticsClient } from '../../diagnostics/client.js';
 import type { LogEntry } from '../../diagnostics/types.js';
 import { LogEntrySchema } from '../../diagnostics/types.js';
-import type { ConnectionReport, FoundryCore } from '../../providers/types.js';
+import type { ConnectionReport, FoundryCore, FoundryProvider } from '../../providers/types.js';
 import type { DiagnosticSystem } from '../../utils/diagnostics.js';
 import { withToolError } from './utils.js';
 
@@ -379,6 +379,12 @@ function formatRestState(rest: ConnectionReport['rest']): string {
     case 'invalid-response':
       return `⚠️ Reachable, unusable response${where}: ${error}`;
     default:
+      if (rest.reachable === true) {
+        return `✅ Reachable${where}`;
+      }
+      if (rest.reachable === false) {
+        return `❌ Unreachable${where}`;
+      }
       return `⏳ Not checked yet${where}`;
   }
 }
@@ -387,7 +393,7 @@ function formatRestState(rest: ConnectionReport['rest']): string {
  * The connection lines of `get_health_status`. The report is read after the
  * world and system-health requests, so the REST line reflects them.
  */
-function formatConnectionReport(report: ConnectionReport): string {
+function formatConnectionReport(report: ConnectionReport, httpProvider = false): string {
   const socket = !report.socket.used
     ? 'not used'
     : report.socket.connected
@@ -395,7 +401,7 @@ function formatConnectionReport(report: ConnectionReport): string {
       : '❌ Disconnected';
 
   const lines = [
-    `**Transport:** ${TRANSPORT_LABELS[report.mode]}`,
+    `**Transport:** ${httpProvider && report.mode === 'rest' ? 'HTTP API' : TRANSPORT_LABELS[report.mode]}`,
     `**Socket.IO:** ${socket}`,
     `**REST bridge:** ${report.rest.configured ? formatRestState(report.rest) : 'not configured'}`,
   ];
@@ -412,13 +418,19 @@ function formatConnectionReport(report: ConnectionReport): string {
 
 export async function handleGetHealthStatus(
   _args: Record<string, unknown>,
-  provider: FoundryCore,
+  provider: FoundryCore & Partial<Pick<FoundryProvider, 'kind' | 'capabilities' | 'supportsTool'>>,
   diagnosticsClient: DiagnosticsClient,
 ) {
   return withToolError('get health status', async () => {
     const [worldInfo, systemHealth] = await Promise.all([
-      provider.getWorldInfo().catch(() => null),
-      diagnosticsClient.getSystemHealth().catch(() => null),
+      (!provider.capabilities || provider.capabilities.has('core.read')) &&
+      provider.supportsTool?.('get_world_info') !== false
+        ? provider.getWorldInfo().catch(() => null)
+        : null,
+      (!provider.capabilities || provider.capabilities.has('diagnostics.read')) &&
+      provider.supportsTool?.('get_system_health') !== false
+        ? diagnosticsClient.getSystemHealth().catch(() => null)
+        : null,
     ]);
 
     const worldLines = worldInfo
@@ -452,15 +464,26 @@ export async function handleGetHealthStatus(
       healthSection = `\n${healthLines.join('\n')}`;
     }
 
-    // The historical report describes native sockets and the /api bridge.
-    // A runtime relay inherits the document engine, but is not a socket transport.
-    const runtimeRelay = Reflect.get(provider, 'kind') === 'rest-api';
-    const connectionReport = runtimeRelay ? undefined : provider.getConnectionReport?.();
-    const transportDetails = runtimeRelay
-      ? '\n**Provider:** REST API relay'
-      : connectionReport
-        ? `\n${formatConnectionReport(connectionReport)}`
-        : '';
+    const providerLabels = {
+      'rest-api': 'REST API relay',
+      'local-rest-api': 'Local REST API',
+      threehats: 'ThreeHats HTTP API',
+      external: 'External provider',
+    };
+    const providerLabel =
+      provider.kind && provider.kind in providerLabels
+        ? providerLabels[provider.kind as keyof typeof providerLabels]
+        : undefined;
+    const observedReport = provider.getConnectionReport?.();
+    // Older custom relays inherited a native report. Do not invent a socket
+    // connection from that compatibility object; current HTTP reports are used.
+    const connectionReport =
+      provider.kind === 'rest-api' && observedReport?.mode !== 'rest' ? undefined : observedReport;
+    const transportDetails =
+      (providerLabel ? `\n**Provider:** ${providerLabel}` : '') +
+      (connectionReport
+        ? `\n${formatConnectionReport(connectionReport, providerLabel !== undefined)}`
+        : '');
 
     return {
       content: [

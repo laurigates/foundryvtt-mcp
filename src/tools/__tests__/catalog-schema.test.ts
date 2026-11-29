@@ -1,38 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createContractAjv } from '../../integrations/ajv.js';
-import type { FoundrySession, FoundrySessionManager } from '../../sessions/index.js';
-import { ToolCatalog } from '../catalog.js';
-
-function catalogFor(schemas: Record<string, unknown>[]): ToolCatalog {
-  const sessions = schemas.map(
-    (outputSchema, index) =>
-      ({
-        state: 'ready',
-        config: {
-          id: String(index),
-          provider: { kind: 'socketio', baseUrl: `http://${index}.test` },
-          writeEnabled: false,
-          integrationsEnabled: true,
-        },
-        provider: { isConnected: () => true, capabilities: new Set<string>() },
-        integrations: {
-          getTools: () => [
-            {
-              name: 'module_schema_read',
-              description: 'Schema fixture',
-              readOnly: true,
-              inputSchema: { type: 'object', properties: {} },
-              outputSchema,
-            },
-          ],
-        },
-      }) as FoundrySession,
-  );
-  return new ToolCatalog({
-    list: () => sessions.map((_, index) => ({ target_id: String(index) })),
-    get: (id: string) => sessions[Number(id)],
-  } as FoundrySessionManager);
-}
+import { integrationOutputSchema } from '../catalog.js';
+import { getAllTools } from '../definitions.js';
 
 function wrapped(value: unknown) {
   return { target_id: '0', world_id: 'world', session_generation: 1, result: value };
@@ -47,6 +16,12 @@ const localReference: Record<string, unknown> = {
 };
 
 describe('integration output schema resources', () => {
+  it('accepts every core input contract under the shared strict schema policy', () => {
+    for (const tool of getAllTools()) {
+      expect(() => createContractAjv().compile(tool.inputSchema), tool.name).not.toThrow();
+    }
+  });
+
   it.each([
     ['absent', undefined],
     ['empty', ''],
@@ -57,11 +32,8 @@ describe('integration output schema resources', () => {
   ])('preserves root-local references with an %s ID', (_name, id) => {
     const original = id === undefined ? localReference : { ...localReference, $id: id };
     const before = JSON.stringify(original);
-    const definition = catalogFor([original])
-      .list()
-      .find((tool) => tool.name === 'module_schema_read');
-    expect(definition?.outputSchema).toBeDefined();
-    const validate = createContractAjv().compile(definition?.outputSchema ?? {});
+    const schema = integrationOutputSchema('module_schema_read', original);
+    const validate = createContractAjv().compile(schema);
     expect(validate(wrapped({ value: 4 }))).toBe(true);
     expect(validate(wrapped({ value: 'wrong' }))).toBe(false);
     expect(JSON.stringify(original)).toBe(before);
@@ -77,10 +49,8 @@ describe('integration output schema resources', () => {
       required: ['value', 'next'],
       additionalProperties: false,
     };
-    const definition = catalogFor([recursive])
-      .list()
-      .find((tool) => tool.name === 'module_schema_read');
-    const validate = createContractAjv().compile(definition?.outputSchema ?? {});
+    const schema = integrationOutputSchema('module_schema_read', recursive);
+    const validate = createContractAjv().compile(schema);
     expect(validate(wrapped({ value: 1, next: { value: 2, next: null } }))).toBe(true);
     expect(validate(wrapped({ value: 1, next: { value: 'wrong', next: null } }))).toBe(false);
   });
@@ -103,10 +73,8 @@ describe('integration output schema resources', () => {
       required: ['child'],
       additionalProperties: false,
     };
-    const definition = catalogFor([nested])
-      .list()
-      .find((tool) => tool.name === 'module_schema_read');
-    const validate = createContractAjv().compile(definition?.outputSchema ?? {});
+    const schema = integrationOutputSchema('module_schema_read', nested);
+    const validate = createContractAjv().compile(schema);
     expect(validate(wrapped({ child: { label: 'valid' } }))).toBe(true);
     expect(validate(wrapped({ child: { label: 7 } }))).toBe(false);
   });
@@ -119,14 +87,8 @@ describe('integration output schema resources', () => {
       $defs: { Value: { type: 'integer' } },
       type: 'object',
     };
-    const tools = catalogFor([localReference, reordered])
-      .list()
-      .filter((tool) => tool.name === 'module_schema_read');
-    expect(tools).toHaveLength(1);
-    expect(tools[0].outputSchema).toEqual(
-      catalogFor([localReference])
-        .list()
-        .find((tool) => tool.name === 'module_schema_read')?.outputSchema,
+    expect(integrationOutputSchema('module_schema_read', reordered)).toEqual(
+      integrationOutputSchema('module_schema_read', localReference),
     );
   });
 });

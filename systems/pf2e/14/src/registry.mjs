@@ -21,5 +21,5 @@ export const metadata = Object.freeze({
   adapterVersion: '0.2.1', updatedAt: '2026-11-22', status: 'experimental',
   upstream: { repository: 'https://github.com/foundryvtt/pf2e',
     reference: 'pf2e-8.7.1@397f125aea87e6d6fa36e878c9c07d0e672826cf', updatedAt: '2026-11-17', verifiedAt: null },
-  compatibility: { foundryVersions: ['14'], integrationVersions: [], tested: [] },
+  compatibility: { foundry: { minimum: '14', verified: null, maximum: '14' }, upstream: { minimum: '8.7.1', verified: null, maximum: '8.7.1' }, tested: [] },
 });

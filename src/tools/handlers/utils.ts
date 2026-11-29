@@ -19,7 +19,9 @@ export async function withToolError<T>(toolName: string, fn: () => Promise<T>): 
     if (error instanceof McpError || error instanceof ProviderError) {
       throw error;
     }
-    logger.error(`Failed to ${toolName}:`, error);
+    // Provider exceptions can contain credentials or HTTP headers. The catalog
+    // sanitizes the diagnostic with the selected target's configuration.
+    logger.error(`Failed to ${toolName}`);
     throw new McpError(
       ErrorCode.InternalError,
       `Failed to ${toolName}: ${error instanceof Error ? error.message : 'Unknown error'}`,

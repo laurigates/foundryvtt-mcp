@@ -107,7 +107,7 @@ describe('target configuration', () => {
         {
           id: 'b',
           provider: {
-            kind: 'rest-api',
+            kind: 'threehats',
             relayUrl: 'https://relay.test',
             apiKey: 'relay-key',
             clientId: 'client-b',
@@ -116,7 +116,7 @@ describe('target configuration', () => {
         },
       ]),
     });
-    expect(targets?.[1]?.provider).toMatchObject({ kind: 'rest-api', expectedWorldId: 'world-b' });
+    expect(targets?.[1]?.provider).toMatchObject({ kind: 'threehats', expectedWorldId: 'world-b' });
   });
 
   it('keeps a single target without expectedWorldId on its historical behaviour', () => {
@@ -253,7 +253,7 @@ describe('target configuration', () => {
         ]),
       });
       const target = targets?.[0];
-      if (!target || target.provider.kind !== 'legacy-rest') {
+      if (target?.provider.kind !== 'legacy-rest') {
         throw new Error('Expected a configured legacy REST target');
       }
       const provider = new LegacyRestProvider(target.provider);
@@ -289,7 +289,7 @@ describe('target configuration', () => {
             id: 'campaign-b',
             expectedWorldId: 'world-b',
             provider: {
-              kind: 'rest-api',
+              kind: 'threehats',
               relayUrl: 'https://relay.test',
               clientId: 'client-b',
               apiKeyEnv: 'RELAY_KEY',
@@ -303,7 +303,7 @@ describe('target configuration', () => {
     expect(targets?.[0]?.writeEnabled).toBe(true);
     expect(targets?.[1]?.writeEnabled).toBe(false);
     expect(targets?.[0]?.provider).toMatchObject({ password: 'secret-a', writeEnabled: true });
-    expect(targets?.[1]?.provider).toMatchObject({ apiKey: 'secret-b', writeEnabled: false });
+    expect(targets?.[1]?.provider).toMatchObject({ apiKey: 'secret-b' });
     expect(targets?.[0]?.provider).not.toHaveProperty('passwordEnv');
   });
 
@@ -361,7 +361,7 @@ describe('target configuration', () => {
       kind: 'composite',
       core: { kind: 'socketio', baseUrl: 'http://foundry.test' },
       execution: {
-        kind: 'rest-api',
+        kind: 'threehats',
         relayUrl: 'http://relay.test',
         apiKey: 'key',
         clientId: 'client',
@@ -374,7 +374,7 @@ describe('target configuration', () => {
       FOUNDRY_TARGETS_JSON: JSON.stringify([{ id: 'a', expectedWorldId: 'world-a', provider }]),
     });
     expect(targets?.[0]?.provider).toMatchObject({
-      execution: { expectedWorldId: 'world-a', writeEnabled: false },
+      execution: { expectedWorldId: 'world-a' },
       core: { writeEnabled: false },
     });
   });
@@ -412,87 +412,146 @@ describe('target configuration', () => {
         writeEnabled: false,
       },
       {
-        FOUNDRY_PROVIDER: 'rest-api',
+        FOUNDRY_PROVIDER: 'threehats',
         FOUNDRY_REST_RELAY_URL: 'http://relay.test',
         FOUNDRY_REST_API_KEY: 'relay-key',
         FOUNDRY_REST_CLIENT_ID: 'client-a',
       },
     );
-    expect(target.provider).toMatchObject({ kind: 'rest-api', apiKey: 'relay-key' });
+    expect(target.provider).toMatchObject({ kind: 'threehats', apiKey: 'relay-key' });
     expect(target.provider).not.toHaveProperty('baseUrl');
   });
 
-  it('selects the relay runtime mode from the environment', () => {
+  it('rejects removed script transport settings instead of silently changing providers', () => {
     const foundry = {
       url: 'http://foundry.test',
-      apiKey: 'old-key',
       socketPath: '/socket.io/',
       timeout: 10000,
       retryAttempts: 3,
       retryDelay: 1000,
       writeEnabled: false,
     };
-    const named = normalizeLegacyTarget(foundry, {
-      FOUNDRY_PROVIDER: 'rest-api',
-      FOUNDRY_REST_RELAY_URL: 'http://relay.test',
-      FOUNDRY_REST_API_KEY: 'relay-key',
-      FOUNDRY_REST_CLIENT_ID: 'client-a',
-    });
-    expect(named.provider).toMatchObject({ runtimeMode: 'named' });
-    const script = normalizeLegacyTarget(foundry, {
-      FOUNDRY_PROVIDER: 'rest-api',
-      FOUNDRY_REST_RELAY_URL: 'http://relay.test',
-      FOUNDRY_REST_API_KEY: 'relay-key',
-      FOUNDRY_REST_CLIENT_ID: 'client-a',
-      FOUNDRY_REST_EXECUTE_JS_PATH: '/execute-js',
-    });
-    expect(script.provider).toMatchObject({
-      runtimeMode: 'execute-js',
-      executeJsPath: '/execute-js',
-    });
+    expect(() =>
+      normalizeLegacyTarget(foundry, {
+        FOUNDRY_PROVIDER: 'threehats',
+        FOUNDRY_REST_RELAY_URL: 'http://relay.test',
+        FOUNDRY_REST_API_KEY: 'key',
+        FOUNDRY_REST_CLIENT_ID: 'client-a',
+        FOUNDRY_REST_EXECUTE_JS_PATH: '/execute-js',
+      }),
+    ).toThrow(/removed/);
   });
+
+  it.each(['FOUNDRY_REST_OPERATIONS_JSON', 'FOUNDRY_INTEGRATION_PACKAGES_JSON'])(
+    'does not echo malformed %s configuration',
+    (variable) => {
+      expect(() =>
+        normalizeLegacyTarget(
+          {
+            url: 'http://foundry.test',
+            socketPath: '/socket.io/',
+            timeout: 10000,
+            retryAttempts: 3,
+            retryDelay: 1000,
+            writeEnabled: false,
+          },
+          { FOUNDRY_PROVIDER: 'rest-api', [variable]: 'private-configuration-token' },
+        ),
+      ).toThrow(`${variable} must contain valid JSON`);
+    },
+  );
 });
 
-describe('relay runtime mode', () => {
-  const load = (provider: Record<string, unknown>) =>
+describe('explicit provider contracts', () => {
+  const target = (provider: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
     loadTargetConfiguration({
       FOUNDRY_TARGETS_JSON: JSON.stringify([
-        {
-          id: 'relay',
-          expectedWorldId: 'world-a',
-          provider: {
-            kind: 'rest-api',
-            relayUrl: 'https://relay.test',
-            apiKey: 'relay-key',
-            clientId: 'client-a',
-            ...provider,
-          },
-        },
+        { id: 'target-a', expectedWorldId: 'world-a', provider, ...extra },
       ]),
-    })?.[0]?.provider;
+    })?.[0];
+  const named = {
+    kind: 'rest-api',
+    contract: 'foundry-mcp-named-v1',
+    relayUrl: 'https://relay.test',
+    apiKey: 'key',
+    clientId: 'client-a',
+    runtimePath: '/named',
+  };
 
-  it('defaults to named operations', () => {
-    expect(load({})).toMatchObject({ runtimeMode: 'named' });
-    expect(load({})).not.toHaveProperty('executeJsPath');
-  });
-
-  it('treats an explicit JS path as the opt-in for the historical transport', () => {
-    expect(load({ executeJsPath: '/execute-js' })).toMatchObject({ runtimeMode: 'execute-js' });
-  });
-
-  it('keeps a configured named runtime path', () => {
-    expect(load({ runtimePath: '/mcp/operation' })).toMatchObject({
-      runtimeMode: 'named',
-      runtimePath: '/mcp/operation',
+  it('requires the declared custom contract and never assumes an upstream endpoint', () => {
+    expect(target(named)?.provider).toMatchObject({
+      contract: 'foundry-mcp-named-v1',
+      runtimePath: '/named',
+      operations: [],
     });
+    expect(() => target({ ...named, contract: undefined })).toThrow();
+    expect(() => target({ ...named, runtimePath: undefined })).toThrow();
+    expect(() => target({ ...named, runtimePath: '//elsewhere.test/operation' })).toThrow();
   });
 
-  it('rejects a transport path that belongs to the other mode', () => {
-    expect(() => load({ runtimeMode: 'named', executeJsPath: '/execute-js' })).toThrow(
-      /executeJsPath requires runtimeMode 'execute-js'/,
+  it('rejects old executable transport options and named document mutations', () => {
+    expect(() => target({ ...named, runtimeMode: 'execute-js' })).toThrow(/Unrecognized/);
+    expect(() => target({ ...named, executeJsPath: '/execute-js' })).toThrow(/Unrecognized/);
+    expect(() => target({ ...named, operations: ['core.modify_document'] })).toThrow(/Socket.IO/);
+  });
+
+  it('supports the actual local bridge and ThreeHats as distinct choices', () => {
+    expect(
+      target({ kind: 'local-rest-api', baseUrl: 'http://localhost:3030', apiKey: 'key' })?.provider,
+    ).toMatchObject({ kind: 'local-rest-api', expectedWorldId: 'world-a' });
+    expect(
+      target({
+        kind: 'threehats',
+        relayUrl: 'https://relay.test',
+        apiKey: 'key',
+        clientId: 'world-client',
+      })?.provider,
+    ).toMatchObject({ kind: 'threehats', clientId: 'world-client' });
+  });
+
+  it('keeps a composite local bridge honest about its unavailable origin evidence', () => {
+    const config = target(
+      {
+        kind: 'composite',
+        core: { kind: 'socketio', baseUrl: 'https://foundry.test' },
+        execution: { kind: 'local-rest-api', baseUrl: 'http://localhost:3030', apiKey: 'key' },
+      },
+      { expectedOrigin: 'https://foundry.test' },
     );
-    expect(() => load({ runtimeMode: 'execute-js', runtimePath: '/mcp/operation' })).toThrow(
-      /runtimePath requires runtimeMode 'named'/,
+    expect(config?.expectedOrigin).toBe('https://foundry.test');
+    expect(config?.provider).toMatchObject({ execution: { expectedWorldId: 'world-a' } });
+    expect(config?.provider).not.toHaveProperty('execution.expectedOrigin');
+  });
+
+  it('loads only explicitly named local extension paths, with no cwd or URL guessing', () => {
+    const external = {
+      kind: 'external',
+      id: 'my-provider',
+      modulePath: '/opt/providers/example.mjs',
+      options: { endpoint: 'http://localhost:4000' },
+    };
+    expect(target(external)?.provider).toMatchObject(external);
+    expect(() => target({ ...external, modulePath: './provider.mjs' })).toThrow(/absolute local/);
+    expect(() => target({ ...external, modulePath: 'https://example.test/provider.mjs' })).toThrow(
+      /absolute local/,
     );
+    expect(() => target({ ...external, modulePath: 'file:///tmp/provider.mjs' })).toThrow(
+      /absolute local/,
+    );
+    expect(() => target({ ...external, modulePath: '/opt/providers/source.ts' })).toThrow(
+      /absolute local/,
+    );
+  });
+
+  it('does not enable any integration merely because its package is installed', () => {
+    expect(
+      target({ kind: 'socketio', baseUrl: 'http://foundry.test' })?.integrationPackages,
+    ).toEqual([]);
+    expect(
+      target(
+        { kind: 'socketio', baseUrl: 'http://foundry.test' },
+        { integrationPackages: [{ kind: 'module', id: 'item-piles', path: 'modules/item-piles' }] },
+      )?.integrationPackages,
+    ).toEqual([{ kind: 'module', id: 'item-piles', path: 'modules/item-piles' }]);
   });
 });

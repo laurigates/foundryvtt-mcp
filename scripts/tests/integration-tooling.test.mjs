@@ -42,6 +42,12 @@ test('scaffolder creates a self-contained package with an unavailable operation 
   assert.equal(manifest.foundryGeneration, 14);
   assert.equal(manifest.upstream.reference, null);
   assert.equal(manifest.upstream.verifiedAt, null);
+  assert.deepEqual(manifest.compatibility.foundry, {
+    minimum: '14',
+    verified: null,
+    maximum: '14',
+  });
+  assert.deepEqual(manifest.compatibility.upstream, { verified: null });
   assert.deepEqual(manifest.compatibility.tested, []);
   const packages = await discoverIntegrationPackages(packageRoot);
   assert.equal(packages.length, 1);

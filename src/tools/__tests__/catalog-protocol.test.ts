@@ -21,13 +21,18 @@ function targetFixture(id: string) {
   const state = { available: true, fail: false };
   const target: TargetConfig = {
     id,
-    provider: { kind: 'socketio', baseUrl: `http://${id}.test` },
+    provider: {
+      kind: 'socketio',
+      baseUrl: `http://${id}.test`,
+      restUrl: `http://${id}.test/bridge`,
+      restApiKey: 'fixture-key',
+    },
     writeEnabled: false,
     integrationsEnabled: true,
   };
   const provider = {
     kind: 'socketio',
-    capabilities: new Set(['runtime.execute']),
+    capabilities: new Set(['runtime.execute', 'runtime.named']),
     connect: async () => {
       connected = true;
       generation++;
@@ -52,6 +57,11 @@ function targetFixture(id: string) {
     name: 'module_item-piles_get_items',
     description: 'Read the target inventory',
     readOnly: true,
+    execution: 'named-read',
+    kind: 'module',
+    id: 'item-piles',
+    foundryGeneration: 14,
+    operation: 'get_items',
     inputSchema: {
       type: 'object',
       properties: { actor_uuid: { type: 'string' } },
@@ -143,17 +153,19 @@ describe('catalog over the real MCP SDK protocol', () => {
       await client.connect(clientTransport);
       notificationsEnabled = true;
       const advertised = await client.listTools();
-      const definition = advertised.tools.find(
-        (tool) => tool.name === 'module_item-piles_get_items',
-      );
+      const definition = advertised.tools.find((tool) => tool.name === 'read_operation');
       expect(definition?.outputSchema).toMatchObject({
         required: ['target_id', 'world_id', 'session_generation', 'result'],
       });
       expect(definition?.inputSchema.required).toContain('target_id');
       const invoke = (target_id: string) =>
         client.callTool({
-          name: 'module_item-piles_get_items',
-          arguments: { target_id, actor_uuid: 'Actor.shared-id' },
+          name: 'read_operation',
+          arguments: {
+            target_id,
+            operation: 'module_item-piles_get_items',
+            arguments: { actor_uuid: 'Actor.shared-id' },
+          },
         });
       const [alpha, beta] = await Promise.all([invoke('alpha'), invoke('beta')]);
       expect(alpha.structuredContent).toMatchObject({

@@ -10,11 +10,7 @@ import type {
   WorldItem,
 } from '../foundry/types.js';
 import { defaultPackageRoot, IntegrationManifestSchema } from '../integrations/manifest.js';
-import {
-  type IntegrationCompatibility,
-  matchesIntegrationCompatibility,
-  parseFoundryGeneration,
-} from '../integrations/types.js';
+import { parseFoundryGeneration } from '../integrations/types.js';
 import type { AttributePatch } from './types.js';
 
 const BoundSchema = z.object({
@@ -66,16 +62,13 @@ const ProjectionSchema = z.object({
   bounds: z.array(BoundSchema).default([]),
 });
 type Projection = z.infer<typeof ProjectionSchema>;
-const descriptors = new Map<
-  string,
-  { stamp: string; projection: Projection; compatibility: IntegrationCompatibility }
->();
+const descriptors = new Map<string, { stamp: string; projection: Projection }>();
 
 function descriptor(
   systemId: string,
   foundryVersion: string | undefined,
   packageRoot = defaultPackageRoot(),
-  systemVersion?: string,
+  _systemVersion?: string,
 ): Projection | null {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(systemId)) {
     return null;
@@ -134,13 +127,9 @@ function descriptor(
     const stat = statSync(path, { bigint: true });
     const manifestStat = statSync(manifestPath, { bigint: true });
     const stamp = `${stat.ino}:${stat.mtimeNs}:${stat.size}:${manifestStat.ino}:${manifestStat.mtimeNs}:${manifestStat.size}`;
-    const observed = { systemId, foundryVersion, integrationVersion: systemVersion };
     const cached = descriptors.get(path);
     if (cached?.stamp === stamp) {
-      // The same package may serve targets with different Foundry builds or system versions.
-      return matchesIntegrationCompatibility(cached.compatibility, observed)
-        ? cached.projection
-        : null;
+      return cached.projection;
     }
     // A missing or misidentified manifest cannot contribute system-specific fields
     // or validation bounds to a different generation.
@@ -159,16 +148,26 @@ function descriptor(
     ) {
       return null;
     }
-    if (!matchesIntegrationCompatibility(manifest.data.compatibility, observed)) {
+    // Executable adapter version ranges must not hide source fields or remove
+    // existing native mutation safeguards. Core projections select only by
+    // declared package identity and Foundry generation; runtime calls apply the
+    // separate executable compatibility policy in IntegrationManager.
+    const projectionText = readFileSync(path, 'utf8');
+    let projectionSource: unknown;
+    try {
+      projectionSource = JSON.parse(projectionText);
+    } catch {
       return null;
     }
-    const parsed = ProjectionSchema.parse(JSON.parse(readFileSync(path, 'utf8')));
+    const parsed = ProjectionSchema.safeParse(projectionSource);
+    if (!parsed.success) {
+      return null;
+    }
     descriptors.set(path, {
       stamp,
-      projection: parsed,
-      compatibility: manifest.data.compatibility,
+      projection: parsed.data,
     });
-    return parsed;
+    return parsed.data;
   } catch (error) {
     if (
       typeof error === 'object' &&
@@ -209,6 +208,23 @@ export function projectActor(
   }
   const config = descriptor(systemId, foundryVersion, packageRoot, systemVersion);
   if (!config) {
+    // Core reads historically expose numeric HP/AC already present in a document.
+    // Missing an optional adapter must not discard that source data. This is not
+    // a system projection: do not derive maxima, modifiers, levels or defaults.
+    const hp: { value?: number; max?: number; temp?: number } = {};
+    for (const field of ['value', 'max', 'temp'] as const) {
+      const value = readPath(raw.system, `attributes.hp.${field}`);
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        hp[field] = value;
+      }
+    }
+    if (Object.keys(hp).length > 0) {
+      actor.hp = hp;
+    }
+    const ac = readPath(raw.system, 'attributes.ac.value');
+    if (typeof ac === 'number' && Number.isFinite(ac)) {
+      actor.ac = { value: ac };
+    }
     return actor;
   }
   const value = (field: string) => readPath(raw.system, config.fields[field]);

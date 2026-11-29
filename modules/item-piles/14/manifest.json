@@ -14,10 +14,16 @@
     "verifiedAt": null
   },
   "compatibility": {
-    "foundryVersions": [
-      "14"
-    ],
-    "integrationVersions": [],
+    "foundry": {
+      "minimum": "14",
+      "verified": null,
+      "maximum": "14"
+    },
+    "upstream": {
+      "minimum": "3.3.4",
+      "verified": null,
+      "maximum": "3.3.4"
+    },
     "tested": []
   },
   "operations": [

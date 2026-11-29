@@ -13,7 +13,7 @@
  * Foundry itself enforces the GM/owner permission (ADR-010 and ADR-011).
  */
 const WRITE_GATE =
-  "WRITE: mutates the selected target world. Requires that target's writeEnabled=true (default false), core.write capability and a connected provider; Foundry additionally enforces GM/owner permission on the document. In environment-only single-target configuration, the opt-in is FOUNDRY_WRITE_ENABLED=true. Socketio/composite use native document writes; rest-api uses the paired runtime; legacy-rest does not provide core writes. An interrupted write can return outcome_unknown: inspect the world before retrying.";
+  "WRITE: mutates the selected target world. Requires that target's writeEnabled=true (default false), core.write capability and a connected native Socket.IO provider; Foundry additionally enforces GM/owner permission on the document. In environment-only single-target configuration, the opt-in is FOUNDRY_WRITE_ENABLED=true. Socketio and composite use native modifyDocument writes. HTTP providers do not provide core writes. An interrupted write can return outcome_unknown: inspect the world before retrying.";
 
 /**
  * Extra clause for destructive tools (data removal that this server cannot undo).
@@ -30,7 +30,7 @@ const CONFIRM_FIRST =
  * *listed*, so a divergence would be invisible.
  */
 export const ROLL_DICE_DESCRIPTION =
-  'Roll dice and return the total with a per-term breakdown. Portable syntax uses dice terms and whole numbers joined by + or -, with optional whitespace ("1d20+5", "2d6 + 1d4", "3d6"; "d20" means one die). Multiplication and Foundry modifiers such as "4d6kh3" or "1d20r1" are rejected. Socketio and composite core rolls use the local roller, which rejects parentheses. The rest-api provider evaluates in the paired Foundry runtime and allows parentheses, without a local fallback. The historical legacy-rest provider (FOUNDRY_API_KEY in environment configuration) first asks the bridge to roll remotely, then falls back to the local roller if that fails; parentheses can therefore fail on its fallback. The result\'s Source line identifies "FoundryVTT server" or the local roller. Use when: the user asks for a check, save, attack, damage, or any random result.';
+  'Roll dice and return the total with a per-term breakdown. Common portable formulas use dice terms and whole numbers joined by + or -, with optional whitespace ("1d20+5", "2d6 + 1d4", "3d6"; "d20" means one die). Socketio and composite core rolls use the local roller, which rejects multiplication, parentheses and Foundry modifiers such as "4d6kh3". The local-rest-api provider uses its supported server dice API; rest-api requires a configured named dice operation. Their accepted grammar depends on that backend, and neither uses a local fallback. The historical legacy-rest provider first asks the bridge to roll remotely, then falls back to the local roller if that fails. The result\'s Source line identifies "FoundryVTT server" or the local roller. Providers without a supported dice operation do not offer this tool. Use when: the user supplies a formula or asks for a random result; this does not resolve system-specific attack, save or damage rules.';
 
 /**
  * Dice rolling tool definitions
@@ -86,7 +86,7 @@ export const actorTools = [
   {
     name: 'get_actor_details',
     description:
-      'Get details for one actor by id: type, level, current/max HP, AC and ability scores; no biography or description text is returned (the description line always reads "No description available."). Fields depend on the selected system projection. Use when: you have an actorId and need its current HP or ability scores, including before update_actor_attributes. With only a name, run search_actors and read the target actor resource for IDs. Owned-item IDs are not returned here; module_item-piles_get_items can supply them when that integration is available, otherwise obtain the exact itemId from the user.',
+      'Get details for one actor by id: type, level, current/max HP, AC and ability scores; no biography or description text is returned (the description line always reads "No description available."). Fields depend on source data and the selected system projection. Use when: you have an actorId and need its current HP or ability scores, including before update_actor_attributes. With only a name, run search_actors and read the target actor resource when available for IDs. Owned-item IDs are not returned here; inspect list_operations for a supported inventory read and invoke its exact name with read_operation, otherwise obtain the exact itemId from the user.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -124,7 +124,7 @@ export const actorMutationTools = [
             'Map of dot-path → value, where each dot-path addresses a field under actor.system ' +
             '(e.g. {"attributes.hp.value": 30, "currency.gp": 12}). Values must be number, string, or boolean.',
           additionalProperties: {
-            type: ['number', 'string', 'boolean'],
+            anyOf: [{ type: 'number' }, { type: 'string' }, { type: 'boolean' }],
           },
         },
       },
@@ -140,7 +140,7 @@ export const itemTools = [
   {
     name: 'search_items',
     description:
-      'Search item documents in the world by name, optionally filtered by type. Returns name, type and rarity per match (rarity shows "Common" when the system records none); price always prints "Unknown price". The rarity filter is passed to the historical legacy-rest bridge and is ignored by socketio, rest-api and composite snapshot searches. Item IDs are not printed: read foundry://targets/<target_id>/items for up to the first 100 items with their _id (not exhaustive in larger worlds). The foundry://items alias is available only with one configured target. Use when: checking whether an item exists in the world. For compendium packs use search_compendium; for an actor inventory use an available integration such as module_item-piles_get_items.',
+      'Search item documents in the world by name, optionally filtered by type. Returns name, type and rarity per match (rarity shows "Common" when the system records none); price always prints "Unknown price". Support for the rarity filter depends on the selected provider; native snapshot searches ignore it. Item IDs are not printed: when the target supports cached resources, read foundry://targets/<target_id>/items for up to the first 100 items with their _id (not exhaustive in larger worlds). The foundry://items alias is available only with one configured target. Use when: checking whether an item exists in the world. For compendium packs use search_compendium; for actor inventory reads inspect list_operations and invoke a supported operation with read_operation.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -155,7 +155,7 @@ export const itemTools = [
         rarity: {
           type: 'string',
           description:
-            'Item rarity filter (common, uncommon, rare, etc.). Passed only to the historical legacy-rest bridge; ignored by the other providers.',
+            'Item rarity filter (common, uncommon, rare, etc.). Support depends on the selected provider; native snapshot searches ignore it.',
         },
         limit: {
           type: 'number',
@@ -174,7 +174,7 @@ export const compendiumTools = [
   {
     name: 'search_compendium',
     description:
-      'Search FoundryVTT compendium packs by name and metadata; searches all enabled packs unless compendiumId scopes it to one pack. Use when: looking up spells, monsters, or equipment that are not yet present in the world. For world documents use search_items or search_world. Requires compendium.read on the selected target, currently supplied only by the historical legacy-rest bridge. The catalog withholds this tool when no ready target has that capability and rejects calls on an unsupported target.',
+      'Search FoundryVTT compendium packs by name and metadata; searches all enabled packs unless compendiumId scopes it to one pack. Use when: looking up spells, monsters, or equipment that are not yet present in the world. For world documents use search_items or search_world. Requires compendium.read and a supported compendium operation on the selected target, including the local-rest-api and historical legacy-rest providers. The catalog withholds this tool when no ready target supports it and rejects calls on an unsupported target.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -301,7 +301,7 @@ export const itemMutationTools = [
   {
     name: 'delete_actor_item',
     description:
-      'Permanently remove an item owned by an actor. Use when: the user explicitly asks to delete or discard a specific owned item and you have its exact actorId and itemId. An available module_item-piles_get_items integration can return owned-item IDs; otherwise obtain them from the user. Never guess an ID. For data changes use update_actor_item. In a replacement or migration flow, run create_actor_item first and this second: the calls are not atomic, and failing after the delete loses the item. Confirm the actorId, itemId and selected target with the user before calling. ' +
+      'Permanently remove an item owned by an actor. Use when: the user explicitly asks to delete or discard a specific owned item and you have its exact actorId and itemId. Inspect list_operations for a supported inventory read and invoke it with read_operation to obtain owned-item IDs; otherwise obtain them from the user. Never guess an ID. For data changes use update_actor_item. In a replacement or migration flow, run create_actor_item first and this second: the calls are not atomic, and failing after the delete loses the item. Confirm the actorId, itemId and selected target with the user before calling. ' +
       CONFIRM_FIRST +
       ' ' +
       WRITE_GATE,
@@ -420,7 +420,7 @@ export const diagnosticsTools = [
   {
     name: 'get_recent_logs',
     description:
-      'Get recent FoundryVTT server log entries, optionally filtered by level or since a timestamp. Use when: investigating an error or recent server behaviour. For a specific term use search_logs. Requires diagnostics.read on the selected target, currently supplied only by the historical legacy-rest bridge. The paired rest-api relay does not provide this diagnostics endpoint.',
+      'Get recent FoundryVTT server log entries, optionally filtered by level or since a timestamp. Use when: investigating an error or recent server behaviour. For a specific term use search_logs. Requires diagnostics.read and a supported log endpoint on the selected target. A provider that supports system health alone does not provide log access.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -446,7 +446,7 @@ export const diagnosticsTools = [
   {
     name: 'search_logs',
     description:
-      'Search the FoundryVTT server logs for a query string and list matching entries. Use when: hunting a specific error message, stack trace, or module name. For the latest entries use get_recent_logs. The reported match count is the server\'s total for the query, while limit caps rendered entries (default 50, hard cap 1000). Level filtering accepts info, warn and error; unsupported "debug" is reported and no level filter is applied. Requires diagnostics.read on the selected target, currently supplied only by the historical legacy-rest bridge; the paired rest-api relay does not provide this endpoint.',
+      'Search the FoundryVTT server logs for a query string and list matching entries. Use when: hunting a specific error message, stack trace, or module name. For the latest entries use get_recent_logs. The reported match count is the server\'s total for the query, while limit caps rendered entries (default 50, hard cap 1000). Level filtering accepts info, warn and error; unsupported "debug" is reported and no level filter is applied. Requires diagnostics.read and a supported log-search endpoint on the selected target; system-health support alone is insufficient.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -472,7 +472,7 @@ export const diagnosticsTools = [
   {
     name: 'get_system_health',
     description:
-      "Get the historical bridge's server health report: overall status, FoundryVTT and system versions, world id, uptime, user/module/client counts, heap/RSS memory and recent log statistics. CPU and disk are not reported; uptime and memory are omitted when absent from the response. Requires diagnostics.read on the selected target, currently supplied only by legacy-rest. The paired rest-api relay does not provide this endpoint. For connection and world status use get_health_status.",
+      "Get the selected provider's server health report: overall status, FoundryVTT and system versions, world id, uptime, user/module/client counts, heap/RSS memory and recent log statistics. CPU and disk are not reported; uptime and memory are omitted when absent from the response. Requires diagnostics.read and a supported system-health endpoint, including local-rest-api and historical legacy-rest. For connection and world status use get_health_status.",
     inputSchema: {
       type: 'object',
       properties: {},
@@ -495,7 +495,7 @@ export const diagnosticsTools = [
   {
     name: 'get_health_status',
     description:
-      "Get the selected target's provider connection state, world title/system/core version and any available legacy diagnostics. Socketio follows the native link; composite requires both its native and relay connections; HTTP provider status reflects observed requests rather than a continuous remote probe. Socketio/composite caches follow supported native updates, while rest-api snapshots need refresh_world_data for changes made elsewhere. Known stale caches are refreshed before ordinary core calls; explicit refresh also rebuilds the session integration context. Diagnostics sections report unavailable when the provider lacks the historical bridge API. Uptime and memory are omitted when absent; CPU, disk and playtime are not reported. Use when: checking the loaded world and available health information; get_target_status adds session and integration failure details.",
+      "Get the selected target's provider connection state, world title/system/core version and any supported system health. Socketio follows the native link; composite requires both native and execution connections; HTTP provider status reflects observed requests rather than a continuous remote probe. Socketio/composite caches follow supported native updates, while rest-api snapshots need refresh_world_data for changes made elsewhere. Local-rest-api and ThreeHats read their supported APIs without fabricating a native world cache. Known stale caches are refreshed before ordinary core calls; explicit refresh also rebuilds the session integration context. Unsupported world or diagnostics sections report unavailable without probing unrelated routes. Uptime and memory are omitted when absent; CPU, disk and playtime are not reported. Use when: checking the loaded world and available health information; get_target_status adds configured backend identity and session/integration failure details.",
     inputSchema: {
       type: 'object',
       properties: {},

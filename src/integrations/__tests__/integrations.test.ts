@@ -1,21 +1,26 @@
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { IntegrationManager } from '../manager.js';
-import { loadIntegrations, toolName } from '../manifest.js';
+import { discoverIntegrations, toolName } from '../manifest.js';
 
 const packageRoot = fileURLToPath(new URL('../../../', import.meta.url));
+const integrationPackages = [
+  { kind: 'system' as const, id: 'dnd5e', path: 'systems/dnd5e' },
+  { kind: 'system' as const, id: 'pf2e', path: 'systems/pf2e' },
+  { kind: 'module' as const, id: 'item-piles', path: 'modules/item-piles' },
+];
 
 describe('integration packages', () => {
   it('preserves upstream IDs and loads both families', async () => {
     expect(toolName('module', 'item-piles', 'get_items')).toBe('module_item-piles_get_items');
-    const packages = await loadIntegrations(packageRoot);
+    const packages = await discoverIntegrations(packageRoot);
     expect(
       [...new Set(packages.map((entry) => `${entry.manifest.kind}:${entry.manifest.id}`))].sort(),
     ).toEqual(['module:item-piles', 'system:dnd5e', 'system:pf2e']);
   });
 
   it('declares no Python entrypoint in any packaged manifest', async () => {
-    const packages = await loadIntegrations(packageRoot);
+    const packages = await discoverIntegrations(packageRoot);
     expect(packages.every((entry) => !('entrypoint' in entry.manifest))).toBe(true);
   });
 });
@@ -26,13 +31,14 @@ describe('session integration isolation', () => {
       new IntegrationManager({
         targetId,
         packageRoot,
+        packages: integrationPackages,
         execute: async () => ({ ready: true }),
       });
     const a = create('one');
     const b = create('two');
     const environment = {
       foundryVersion: '14.370',
-      system: { id: 'dnd5e', version: 'test' },
+      system: { id: 'dnd5e', version: '6.1.1' },
       modules: [],
     };
     try {
@@ -53,10 +59,9 @@ describe('session integration isolation', () => {
     }
   });
 
-  it('selects one system and only active modules; executes the packaged binding', async () => {
+  it('selects one system and only active modules; dispatches only the registered operation name', async () => {
     const calls: Array<{
       target: string;
-      script: string;
       args: Record<string, unknown>;
       operation: string;
       readOnly: boolean;
@@ -65,15 +70,15 @@ describe('session integration isolation', () => {
       new IntegrationManager({
         targetId: target,
         packageRoot,
-        execute: async (script, args, options) => {
+        packages: integrationPackages,
+        execute: async (operation, args, options) => {
           calls.push({
             target,
-            script,
             args,
-            operation: options.operation,
+            operation,
             readOnly: options.readOnly,
           });
-          if (script.includes('INTEGRATION_PROBE')) {
+          if (operation.endsWith('#probe')) {
             return { ready: true };
           }
           return {
@@ -92,12 +97,12 @@ describe('session integration isolation', () => {
       await Promise.all([
         a.reconcile({
           foundryVersion: '14.370',
-          system: { id: 'dnd5e', version: 'test' },
+          system: { id: 'dnd5e', version: '6.1.1' },
           modules: [],
         }),
         b.reconcile({
           foundryVersion: '14.370',
-          system: { id: 'pf2e', version: 'test' },
+          system: { id: 'pf2e', version: '8.7.1' },
           modules: [],
         }),
       ]);
@@ -110,7 +115,7 @@ describe('session integration isolation', () => {
       ]);
       expect(ar).toMatchObject({ target: 'a' });
       expect(br).toMatchObject({ target: 'b' });
-      expect(calls.filter((call) => !call.script.includes('INTEGRATION_PROBE'))).toHaveLength(2);
+      expect(calls.filter((call) => !call.operation.endsWith('#probe'))).toHaveLength(2);
       // The relay receives a package-owned identity, never a caller-supplied name.
       expect(calls.map((call) => call.operation)).toEqual(
         expect.arrayContaining([
@@ -135,13 +140,14 @@ describe('session integration isolation', () => {
     const manager = new IntegrationManager({
       targetId: 'custom',
       packageRoot,
-      execute: async (script) => (script.includes('INTEGRATION_PROBE') ? { ready: true } : []),
+      packages: integrationPackages,
+      execute: async (operation) => (operation.endsWith('#probe') ? { ready: true } : []),
     });
     try {
       await manager.reconcile({
         foundryVersion: '14.370',
         system: { id: 'custom-system', version: 'test' },
-        modules: [{ id: 'item-piles', version: 'test', active: true }],
+        modules: [{ id: 'item-piles', version: '3.3.4', active: true }],
       });
       expect(manager.has('module_item-piles_get_items')).toBe(true);
       expect(await manager.call('module_item-piles_get_items', { actor_uuid: 'Actor.x' })).toEqual(
@@ -150,7 +156,7 @@ describe('session integration isolation', () => {
       await manager.reconcile({
         foundryVersion: '14.370',
         system: { id: 'custom-system', version: 'test' },
-        modules: [{ id: 'item-piles', version: 'test', active: false }],
+        modules: [{ id: 'item-piles', version: '3.3.4', active: false }],
       });
       expect(manager.has('module_item-piles_get_items')).toBe(false);
       await expect(
@@ -166,12 +172,13 @@ describe('session integration isolation', () => {
     const manager = new IntegrationManager({
       targetId: 'offline',
       packageRoot,
+      packages: integrationPackages,
       execute: async () => probe,
     });
     try {
       const env = {
         foundryVersion: '14.370',
-        system: { id: 'dnd5e', version: 'test' },
+        system: { id: 'dnd5e', version: '6.1.1' },
         modules: [],
       };
       await manager.reconcile({ ...env, runtimeAvailable: false });
@@ -196,12 +203,13 @@ describe('session integration isolation', () => {
     const manager = new IntegrationManager({
       targetId: 'changed',
       packageRoot,
+      packages: integrationPackages,
       execute: async () => ({ ready, reason: ready ? undefined : 'API removed' }),
     });
     try {
       await manager.reconcile({
         foundryVersion: '14.370',
-        system: { id: 'pf2e', version: 'test' },
+        system: { id: 'pf2e', version: '8.7.1' },
         modules: [],
       });
       expect(manager.has('system_pf2e_get_actor_data')).toBe(true);
@@ -226,8 +234,9 @@ describe('session integration isolation', () => {
     const manager = new IntegrationManager({
       targetId: 'errors',
       packageRoot,
-      execute: async (script) => {
-        if (script.includes('INTEGRATION_PROBE')) {
+      packages: integrationPackages,
+      execute: async (operation) => {
+        if (operation.endsWith('#probe')) {
           return { ready: true };
         }
         executions += 1;
@@ -237,7 +246,7 @@ describe('session integration isolation', () => {
     try {
       await manager.reconcile({
         foundryVersion: '14.370',
-        system: { id: 'dnd5e', version: 'test' },
+        system: { id: 'dnd5e', version: '6.1.1' },
         modules: [],
       });
       await expect(

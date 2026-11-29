@@ -13,10 +13,10 @@ const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const packageRoot = process.argv[2] ? resolve(process.argv[2]) : sourceRoot;
 const requirePackage = createRequire(join(packageRoot, 'package.json'));
 const Ajv = requirePackage('ajv').default;
-const { loadIntegrations } = await import(
+const { discoverIntegrations } = await import(
   pathToFileURL(join(packageRoot, 'dist/integrations/manifest.js')).href
 );
-const integrations = await loadIntegrations(packageRoot);
+const integrations = await discoverIntegrations(packageRoot);
 
 // This is a packaging assertion for the distributed examples, not a discovery registry.
 // All additional copied packages are checked by the generic loop below as well.

@@ -137,8 +137,12 @@ export async function createIntegration({
     status: 'experimental',
     upstream: { repository: upstream ?? null, reference: null, updatedAt: null, verifiedAt: null },
     compatibility: {
-      foundryVersions: [String(foundryGeneration)],
-      integrationVersions: [],
+      foundry: {
+        minimum: String(foundryGeneration),
+        verified: null,
+        maximum: String(foundryGeneration),
+      },
+      upstream: { verified: null },
       tested: [],
     },
     operations: [operation],
@@ -173,7 +177,7 @@ From this folder, run \`node build.mjs --write\`, \`node build.mjs --check\`, an
 
 ## Copy or install manually
 
-Copy this complete folder to \`${kind === 'system' ? 'systems' : 'modules'}/${id}/${foundryGeneration}/\` under the host package root. Keep every variant self-contained. There is no central adapter registry to edit. Restart the host or refresh the affected target after copying; the manager selects the installed runtime's generation and does not fall back to a sibling generation. Do not copy this unfinished scaffold into a live installation expecting an available tool.
+Copy this complete folder to \`${kind === 'system' ? 'systems' : 'modules'}/${id}/${foundryGeneration}/\` under the host package root. Keep every variant self-contained. There is no central adapter registry to edit. Explicitly authorize this package in each target’s \`integrationPackages\` list with its kind, id and path. Merely copying a directory does not load it. Restart the host or refresh the affected target after configuration; the manager selects the installed runtime's generation and does not fall back to a sibling generation. Do not copy this unfinished scaffold into a live installation expecting an available tool.
 `;
   const files = new Map([
     ['README.md', readme],

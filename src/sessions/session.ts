@@ -7,9 +7,15 @@ import {
   trackOperation,
   withOperationContext,
 } from '../providers/operation-context.js';
-import type { FoundryEnvironment, FoundryProvider } from '../providers/types.js';
+import type {
+  FoundryEnvironment,
+  FoundryProvider,
+  ProviderConfig,
+  ProviderKind,
+} from '../providers/types.js';
 import { DiagnosticSystem } from '../utils/diagnostics.js';
 import { logger } from '../utils/logger.js';
+import { redactConfiguredSecrets } from '../utils/redaction.js';
 
 export type SessionState = 'idle' | 'connecting' | 'ready' | 'offline' | 'error' | 'closed';
 export type SessionIntegrations = Pick<
@@ -39,6 +45,7 @@ export interface SessionStatus {
   label: string;
   state: SessionState;
   provider: string;
+  providerDetails: ProviderDetails;
   generation: number;
   writeEnabled: boolean;
   capabilities: string[];
@@ -48,6 +55,39 @@ export interface SessionStatus {
   integrations: ReturnType<SessionIntegrations['list']>;
   error?: string;
   integrationError?: string;
+}
+
+export interface ProviderDetails {
+  kind: ProviderKind;
+  id: string;
+  label: string;
+  core?: ProviderDetails;
+  execution?: ProviderDetails;
+}
+
+/** Public backend identity only: credentials, URLs and local module paths stay private. */
+function providerDetails(provider: ProviderConfig): ProviderDetails {
+  if (provider.kind === 'external') {
+    return { kind: 'external', id: provider.id, label: `External provider: ${provider.id}` };
+  }
+  if (provider.kind === 'composite') {
+    const execution = providerDetails(provider.execution);
+    return {
+      kind: 'composite',
+      id: 'composite',
+      label: `Socket.IO core with ${execution.label}`,
+      core: providerDetails(provider.core),
+      execution,
+    };
+  }
+  const labels = {
+    socketio: 'Foundry native Socket.IO',
+    'legacy-rest': 'Legacy REST compatibility',
+    'local-rest-api': 'Foundry Local REST API',
+    threehats: 'ThreeHats REST relay',
+    'rest-api': 'Custom named-operation HTTP provider',
+  };
+  return { kind: provider.kind, id: provider.kind, label: labels[provider.kind] };
 }
 
 /** Captured at dispatch; transport generation is internal and is not sent in MCP metadata. */
@@ -121,10 +161,30 @@ export class FoundrySession {
       label: this.config.label ?? this.config.id,
       state,
       provider: this.provider.kind,
+      providerDetails: providerDetails(this.config.provider),
       generation: this.generation,
       writeEnabled: this.config.writeEnabled,
       capabilities: [...this.provider.capabilities].sort(),
-      integrations: this.integrations.list(),
+      integrations: this.integrations.list().map((entry) => ({
+        ...entry,
+        ...(entry.reason === undefined
+          ? {}
+          : { reason: redactConfiguredSecrets(entry.reason, this.config.provider) }),
+        ...(entry.variantErrors === undefined
+          ? {}
+          : {
+              variantErrors: entry.variantErrors.map((failure) => ({
+                ...failure,
+                reason: redactConfiguredSecrets(failure.reason, this.config.provider),
+              })),
+            }),
+        operations: entry.operations.map((operation) => ({
+          ...operation,
+          ...(operation.reason === undefined
+            ? {}
+            : { reason: redactConfiguredSecrets(operation.reason, this.config.provider) }),
+        })),
+      })),
       ...(this.environment
         ? {
             world: { ...this.environment.world },
@@ -271,8 +331,13 @@ export class FoundrySession {
     const generation = this.generation;
     const options: IntegrationManagerOptions = {
       targetId: this.config.id,
+      packages: this.config.integrationPackages ?? [],
       writesEnabled: this.config.writeEnabled,
-      execute: async (script, args, options) => {
+      ...(this.provider.capabilities.has('runtime.write.socket')
+        ? { writeTransport: 'socketio' as const }
+        : {}),
+      supportsOperation: (operation) => this.provider.supportsOperation?.(operation) === true,
+      execute: async (operation, args, options) => {
         if (generation !== this.generation || this.closed || !this.provider.isConnected()) {
           throw new SessionError(
             'session_changed',
@@ -284,6 +349,9 @@ export class FoundrySession {
             'writes_disabled',
             `Writes are disabled for target ${this.config.id}`,
           );
+        }
+        if (!options.readOnly && !this.provider.capabilities.has('runtime.write.socket')) {
+          throw new SessionError('unsupported_operation', 'Integration writes require Socket.IO');
         }
         if (!options.readOnly) {
           this.requireReady();
@@ -298,7 +366,7 @@ export class FoundrySession {
         return this.scoped(
           () => {
             assertOperationCurrent();
-            return trackOperation(this.provider.execute(script, args, options));
+            return trackOperation(this.provider.execute(operation, args, options));
           },
           generation,
           providerGeneration,
@@ -442,7 +510,9 @@ export class FoundrySession {
       try {
         await this.integrations.reconcile({
           ...environment,
-          runtimeAvailable: this.provider.capabilities.has('runtime.execute'),
+          runtimeAvailable:
+            this.provider.capabilities.has('runtime.execute') &&
+            this.provider.capabilities.has('runtime.named'),
         });
         this.integrationError = undefined;
       } catch (error) {
@@ -529,7 +599,9 @@ export class FoundrySession {
         try {
           await this.integrations.reconcile({
             ...environment,
-            runtimeAvailable: this.provider.capabilities.has('runtime.execute'),
+            runtimeAvailable:
+              this.provider.capabilities.has('runtime.execute') &&
+              this.provider.capabilities.has('runtime.named'),
           });
         } catch (error) {
           // Optional integrations must not take the core connection down.
@@ -604,20 +676,7 @@ export class FoundrySession {
   }
 
   private publicError(error: unknown): string {
-    let message = error instanceof Error ? error.message : 'Unknown target error';
-    const provider = this.config.provider;
-    const candidates =
-      provider.kind === 'composite' ? [provider.core, provider.execution] : [provider];
-    for (const config of candidates) {
-      for (const key of ['password', 'apiKey'] as const) {
-        if (key in config) {
-          const value = Reflect.get(config, key);
-          if (typeof value === 'string' && value.length > 0) {
-            message = message.split(value).join('[redacted]');
-          }
-        }
-      }
-    }
-    return message;
+    const message = error instanceof Error ? error.message : 'Unknown target error';
+    return redactConfiguredSecrets(message, this.config.provider);
   }
 }

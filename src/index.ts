@@ -17,9 +17,31 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { config } from './config/index.js';
+import { loadProviderRegistry } from './providers/registry.js';
+import type { FoundryProvider, ProviderConfig } from './providers/types.js';
 import { FoundrySessionManager } from './sessions/index.js';
 import { ToolCatalog } from './tools/catalog.js';
 import { logger } from './utils/logger.js';
+import { redactConfiguredSecrets } from './utils/redaction.js';
+
+/** Process failures may originate in a configured provider before a session exists. */
+function diagnosticError(error: unknown): { message: string; stack?: string } {
+  const message =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : 'Unknown server error';
+  // config is a lazy proxy without enumerable keys; read its credential-bearing
+  // sections explicitly so the redactor can traverse configured target options.
+  const configuration = { targets: config.targets, foundry: config.foundry };
+  return {
+    message: redactConfiguredSecrets(message, configuration),
+    ...(error instanceof Error && error.stack
+      ? { stack: redactConfiguredSecrets(error.stack, configuration) }
+      : {}),
+  };
+}
 
 export class FoundryMCPServer {
   private readonly server: Server;
@@ -28,12 +50,13 @@ export class FoundryMCPServer {
   private connected = false;
   private closing: Promise<void> | undefined;
 
-  constructor() {
+  constructor(providerFactory?: (provider: ProviderConfig) => FoundryProvider) {
     this.server = new Server(
       { name: config.serverName, version: config.serverVersion },
       { capabilities: { resources: { listChanged: true }, tools: { listChanged: true } } },
     );
     this.sessions = new FoundrySessionManager(config.targets, {
+      ...(providerFactory === undefined ? {} : { providerFactory }),
       onChange: () => {
         void this.notifyCatalogChange();
       },
@@ -79,6 +102,12 @@ export class FoundryMCPServer {
     };
   }
 
+  /** Load the explicit local provider allowlist before constructing any target. */
+  static async create(): Promise<FoundryMCPServer> {
+    const registry = await loadProviderRegistry(config.targets.map((target) => target.provider));
+    return new FoundryMCPServer(registry.create);
+  }
+
   async start(): Promise<void> {
     // Keep discovery and target diagnostics available even when a world is offline.
     await this.server.connect(new StdioServerTransport());
@@ -107,13 +136,13 @@ export class FoundryMCPServer {
       await this.server.sendResourceListChanged();
     } catch (error) {
       // An initializing/disconnected MCP peer can discover the latest catalog later.
-      logger.debug('Catalog notification could not be delivered', error);
+      logger.debug('Catalog notification could not be delivered', diagnosticError(error));
     }
   }
 }
 
 async function main(): Promise<void> {
-  const server = new FoundryMCPServer();
+  const server = await FoundryMCPServer.create();
   // stdout belongs exclusively to MCP JSON-RPC.
   process.stderr.write('🎲 FoundryVTT MCP Server starting...\n');
   const stop = async (code: number) => {
@@ -127,17 +156,17 @@ async function main(): Promise<void> {
     void stop(0);
   });
   process.on('uncaughtException', (error) => {
-    logger.error('Uncaught exception', error);
+    logger.error('Uncaught exception', diagnosticError(error));
     void stop(1);
   });
   process.on('unhandledRejection', (error) => {
-    logger.error('Unhandled rejection', error);
+    logger.error('Unhandled rejection', diagnosticError(error));
     void stop(1);
   });
   try {
     await server.start();
   } catch (error) {
-    logger.error('Failed to start MCP server', error);
+    logger.error('Failed to start MCP server', diagnosticError(error));
     await stop(1);
   }
 }
@@ -156,7 +185,7 @@ const isMainModule = (() => {
 
 if (isMainModule) {
   main().catch((error) => {
-    logger.error('Server startup failed', error);
+    logger.error('Server startup failed', diagnosticError(error));
     process.exitCode = 1;
   });
 }

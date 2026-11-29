@@ -16,6 +16,6 @@ export const metadata = Object.freeze({
   schemaVersion: 1, protocolVersion: 1, kind: 'system', foundryGeneration: 14, id: 'dnd5e', adapterVersion: '0.2.0',
   updatedAt: '2026-11-22', status: 'experimental',
   upstream: { repository: 'https://github.com/foundryvtt/dnd5e', reference: 'release-6.1.1@bc1b2c921e2f306dc5079f8de883ad64607118a6', updatedAt: '2026-11-16', verifiedAt: null },
-  // Per-operation gates preserve the legacy raw Actor-data operation.
-  compatibility: { foundryVersions: ['14'], integrationVersions: [], tested: [] },
+  // Declared support is separate from source provenance; no live verification is claimed.
+  compatibility: { foundry: { minimum: '14', verified: null, maximum: '14' }, upstream: { minimum: '6.1.1', verified: null, maximum: '6.1.1' }, tested: [] },
 });

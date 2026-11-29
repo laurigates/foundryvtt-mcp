@@ -627,13 +627,13 @@ export class DocumentProvider implements FoundryProvider {
   }
 
   async execute(
-    _script: string,
+    _operation: string,
     _args: Record<string, unknown>,
     _options: { readOnly: boolean },
   ): Promise<unknown> {
     throw new ProviderError(
       'unsupported_operation',
-      `${this.kind} does not execute runtime bindings`,
+      `${this.kind} does not implement this named runtime operation`,
     );
   }
 

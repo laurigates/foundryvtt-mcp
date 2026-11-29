@@ -12,6 +12,7 @@ import {
   type IntegrationLoadFailure,
   type IntegrationOperation,
   type IntegrationPackage,
+  type IntegrationPackageLocation,
   loadIntegrations,
   operationName,
   toolName,
@@ -30,11 +31,15 @@ const ProbeResult = z.object({ ready: z.boolean(), reason: z.string().optional()
 export interface IntegrationManagerOptions {
   targetId: string;
   packageRoot?: string;
+  packages?: readonly IntegrationPackageLocation[];
   writesEnabled?: boolean;
+  /** Mutating bindings require a provider whose declared write path is Socket.IO. */
+  writeTransport?: 'socketio';
+  supportsOperation?: (operation: string) => boolean;
   execute: (
-    script: string,
+    operation: string,
     args: Record<string, unknown>,
-    options: { readOnly: boolean; operation: string },
+    options: { readOnly: boolean },
   ) => Promise<unknown>;
   onChange?: () => void;
 }
@@ -44,8 +49,6 @@ interface RegisteredOperation {
   definition: IntegrationOperation;
   input: ValidateFunction;
   output: ValidateFunction;
-  script: string;
-  probe: string;
   /** Relay identity of the binding, and of its readiness probe. */
   runtime: string;
   runtimeProbe: string;
@@ -60,23 +63,6 @@ interface PackageVariants {
 interface IntegrationCall {
   context: ProviderOperationContext | undefined;
   possibleWrites: number;
-}
-
-// A dispatched write whose result was lost. A provider failure without a code is
-// treated the same way: the binding may already have mutated Foundry.
-const UNCERTAIN_WRITE_ERRORS = new Set([
-  'stale_session',
-  'session_changed',
-  'session_closed',
-  'invalid_output',
-]);
-
-function isUncertainWriteError(error: unknown): boolean {
-  if (!(error instanceof Error)) {
-    return false;
-  }
-  const code: unknown = 'code' in error ? error.code : undefined;
-  return typeof code !== 'string' || UNCERTAIN_WRITE_ERRORS.has(code);
 }
 
 // These execution errors attest that this particular binding did not mutate
@@ -113,6 +99,7 @@ export class IntegrationManager {
     this.operations.clear();
     const failures: IntegrationLoadFailure[] = [];
     const packages = await loadIntegrations(this.packageRoot, {
+      packages: this.options.packages ?? [],
       onError: (failure) => failures.push(failure),
     });
     if (revision !== this.revision || this.closed) {
@@ -166,10 +153,10 @@ export class IntegrationManager {
             const operation: RegisteredOperation = {
               package: entry,
               definition,
-              input: this.ajv.compile(definition.inputSchema),
-              output: this.ajv.compile(definition.outputSchema),
-              script: binding.script,
-              probe: binding.probe,
+              // A package owns each schema resource. Reusing one Ajv resource
+              // cache would let another package's $id collide across refreshes.
+              input: createContractAjv().compile(definition.inputSchema),
+              output: createContractAjv().compile(definition.outputSchema),
               runtime,
               runtimeProbe: `${runtime}#probe`,
             };
@@ -178,6 +165,22 @@ export class IntegrationManager {
               continue;
             }
             try {
+              if (!definition.readOnly && this.options.writeTransport !== 'socketio') {
+                throw new IntegrationError(
+                  'unsupported_operation',
+                  'This provider has no Socket.IO execution path for this mutating integration operation',
+                );
+              }
+              if (
+                this.options.supportsOperation &&
+                (!this.options.supportsOperation(runtime) ||
+                  !this.options.supportsOperation(operation.runtimeProbe))
+              ) {
+                throw new IntegrationError(
+                  'unsupported_operation',
+                  'The provider has not registered this named operation and its readiness probe',
+                );
+              }
               if (!definition.readOnly && !this.options.writesEnabled) {
                 throw new IntegrationError(
                   'writes_disabled',
@@ -237,6 +240,13 @@ export class IntegrationManager {
   getTools(): IntegrationTool[] {
     return [...this.operations].map(([name, operation]) => ({
       name,
+      kind: operation.package.manifest.kind,
+      id: operation.package.manifest.id,
+      ...(operation.package.manifest.foundryGeneration === undefined
+        ? {}
+        : { foundryGeneration: operation.package.manifest.foundryGeneration }),
+      operation: operation.definition.id,
+      execution: operation.definition.readOnly ? 'named-read' : 'socket-write',
       description: `${operation.definition.description} Adapter status: ${operation.package.manifest.status}.`,
       inputSchema: operation.definition.inputSchema,
       outputSchema: operation.definition.outputSchema,
@@ -270,6 +280,9 @@ export class IntegrationManager {
       );
     }
     this.validate(operation.input, args, 'input');
+    if (!operation.definition.readOnly && this.options.writeTransport !== 'socketio') {
+      throw new IntegrationError('unsupported_operation', 'Integration writes require Socket.IO');
+    }
     if (!operation.definition.readOnly && !this.options.writesEnabled) {
       throw new IntegrationError('writes_disabled', 'Writes are disabled for this target');
     }
@@ -317,9 +330,8 @@ export class IntegrationManager {
           call.possibleWrites += 1;
         }
         try {
-          return await this.options.execute(operation.script, args, {
+          return await this.options.execute(operation.runtime, args, {
             readOnly: operation.definition.readOnly,
-            operation: operation.runtime,
           });
         } catch (error) {
           if (
@@ -343,7 +355,9 @@ export class IntegrationManager {
       this.validate(operation.output, result, 'output');
       return result;
     } catch (error) {
-      if (call.possibleWrites > 0 && isUncertainWriteError(error)) {
+      // Every unconfirmed failure after dispatch is uncertain, including a
+      // provider-specific error code or a non-Error thrown value.
+      if (call.possibleWrites > 0) {
         const code =
           error instanceof Error && 'code' in error && typeof error.code === 'string'
             ? ` (${error.code})`
@@ -379,11 +393,10 @@ export class IntegrationManager {
   private async probe(operation: RegisteredOperation): Promise<void> {
     const response = ProbeResult.parse(
       await this.options.execute(
-        operation.probe,
+        operation.runtimeProbe,
         {},
         {
           readOnly: true,
-          operation: operation.runtimeProbe,
         },
       ),
     );

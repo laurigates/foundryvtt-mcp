@@ -1,16 +1,41 @@
+import type { TransportMode } from '../foundry/transport.js';
 import { parseFoundryGeneration } from '../integrations/types.js';
 import { ProviderError } from './errors.js';
+import { LocalRestApiProvider } from './local-rest-api.js';
 import { RestApiProvider } from './rest-api.js';
 import { SocketIOProvider } from './socketio.js';
-import type { CompositeProviderConfig, FoundryEnvironment, ProviderKind } from './types.js';
+import { ThreeHatsProvider } from './threehats.js';
+import type {
+  CompositeProviderConfig,
+  ExecutionProviderConfig,
+  FoundryEnvironment,
+  FoundryProvider,
+  ProviderKind,
+} from './types.js';
+
+function builtinExecution(config: ExecutionProviderConfig): FoundryProvider {
+  switch (config.kind) {
+    case 'local-rest-api':
+      return new LocalRestApiProvider(config);
+    case 'threehats':
+      return new ThreeHatsProvider(config);
+    case 'rest-api':
+      return new RestApiProvider(config);
+    case 'external':
+      throw new Error('External execution requires a loaded provider registry');
+  }
+}
 
 /** Explicit composition: native core operations and relay runtime operations, with no failover. */
 export class CompositeProvider extends SocketIOProvider {
-  private readonly execution: RestApiProvider;
+  private readonly execution: FoundryProvider;
+  private observedGenerations: readonly [number, number];
+  private compositeGeneration = 0;
 
-  constructor(config: CompositeProviderConfig) {
+  constructor(config: CompositeProviderConfig, execution?: FoundryProvider) {
     super(config.core);
-    this.execution = new RestApiProvider(config.execution);
+    this.execution = execution ?? builtinExecution(config.execution);
+    this.observedGenerations = [super.getGeneration(), this.execution.getGeneration()];
   }
 
   override get kind(): ProviderKind {
@@ -19,12 +44,24 @@ export class CompositeProvider extends SocketIOProvider {
   override get capabilities(): ReadonlySet<string> {
     return new Set([
       ...super.capabilities,
-      'runtime.execute',
+      ...(this.execution.capabilities.has('runtime.execute') ? ['runtime.execute'] : []),
       ...(this.execution.capabilities.has('runtime.named') ? ['runtime.named'] : []),
     ]);
   }
+  override getTransportMode(): TransportMode {
+    return 'dual';
+  }
+  supportsOperation(operation: string): boolean {
+    return this.execution.supportsOperation?.(operation) === true;
+  }
   override getGeneration(): number {
-    return super.getGeneration() + this.execution.getGeneration();
+    const core = super.getGeneration();
+    const execution = this.execution.getGeneration();
+    if (core !== this.observedGenerations[0] || execution !== this.observedGenerations[1]) {
+      this.observedGenerations = [core, execution];
+      this.compositeGeneration++;
+    }
+    return this.compositeGeneration;
   }
   override isConnected(): boolean {
     return super.isConnected() && this.execution.isConnected();
@@ -69,7 +106,7 @@ export class CompositeProvider extends SocketIOProvider {
     const runtimeGeneration = parseFoundryGeneration(runtime.foundryVersion);
     if (
       core.world.id !== runtime.world.id ||
-      core.origin !== runtime.origin ||
+      (runtime.origin !== undefined && core.origin !== runtime.origin) ||
       core.system.id !== runtime.system.id ||
       core.system.version !== runtime.system.version ||
       // A generation-only release and a full build can identify the same generation.
@@ -86,15 +123,28 @@ export class CompositeProvider extends SocketIOProvider {
     return {
       ...runtime,
       ready: core.ready && runtime.ready,
+      ...(core.origin ? { origin: core.origin } : {}),
       ...(core.userId ? { coreUserId: core.userId } : {}),
     };
   }
 
   override async execute(
-    script: string,
+    operation: string,
     args: Record<string, unknown>,
-    options: { readOnly: boolean; operation?: string },
+    options: { readOnly: boolean },
   ): Promise<unknown> {
+    if (!options.readOnly) {
+      throw new ProviderError(
+        'unsupported_operation',
+        'Runtime providers supply reads; document writes use native Socket.IO',
+      );
+    }
+    if (!this.supportsOperation(operation)) {
+      throw new ProviderError(
+        'unsupported_operation',
+        `The composed runtime does not support ${operation}`,
+      );
+    }
     if (!this.isConnected()) {
       throw new ProviderError('target_offline', 'The composed target is disconnected');
     }
@@ -105,7 +155,7 @@ export class CompositeProvider extends SocketIOProvider {
       );
     }
     // A runtime binding never falls back to native document CRUD.
-    return this.execution.execute(script, args, options);
+    return this.execution.execute(operation, args, options);
   }
 
   override async testConnection(): Promise<boolean> {

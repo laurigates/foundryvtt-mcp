@@ -62,16 +62,60 @@ describe('system-owned source derivation', () => {
   it.each([
     ['another-system', '14.369'],
     ['dnd5e', '15.400'],
-  ])('keeps raw data for unsupported system/generation %s %s', (system, version) => {
+  ])('keeps source HP for unsupported system/generation %s %s', (system, version) => {
     const actor = projectActor(source, system, version);
     expect(actor).toEqual({
       _id: source._id,
       name: source.name,
       type: source.type,
       data: source.system,
+      hp: { value: 51, temp: 0 },
     });
     expect(supportsPreparedActorProjection(system, version)).toBe(false);
   });
+
+  it('preserves available core HP and AC without requiring a system adapter', () => {
+    const raw: WorldActor = {
+      ...source,
+      system: {
+        attributes: { hp: { value: 0, max: 18, temp: 2 }, ac: { value: 17 } },
+        details: { level: 5 },
+        abilities: { str: { value: 18 } },
+      },
+    };
+    const actor = projectActor(raw, 'another-system', '14.369');
+    expect(actor.hp).toEqual({ value: 0, max: 18, temp: 2 });
+    expect(actor.ac).toEqual({ value: 17 });
+    expect(actor.data).toBe(raw.system);
+    expect(actor.level).toBeUndefined();
+    expect(actor.abilities).toBeUndefined();
+    expect(actor.attributes).toBeUndefined();
+  });
+
+  it('does not invent or coerce missing core HP without a system adapter', () => {
+    const raw: WorldActor = {
+      ...source,
+      system: { attributes: { hp: { value: 12, max: null, temp: '2' }, ac: { calc: 'default' } } },
+    };
+    const actor = projectActor(raw, 'another-system', '14.369');
+    expect(actor.hp).toEqual({ value: 12 });
+    expect(actor.ac).toBeUndefined();
+    expect(projectActor({ ...raw, system: {} }, 'another-system', '14.369').hp).toBeUndefined();
+  });
+
+  it.each(['{broken JSON', JSON.stringify({ version: 99 })])(
+    'preserves generic core reads when an optional display descriptor is malformed: %s',
+    async (invalid) => {
+      const root = await fixtureRoot();
+      const directory = await fixture(root, 14);
+      await writeFile(join(directory, 'actor-projection.json'), invalid);
+      const raw: WorldActor = {
+        ...source,
+        system: { attributes: { hp: { value: 7, max: 11 } } },
+      };
+      expect(projectActor(raw, systemId, '14.370', root).hp).toEqual({ value: 7, max: 11 });
+    },
+  );
 
   // PF2e has no derived display fields of its own; the projection restores the HP
   // and AC values the pre-projection client mapped generically from system.attributes.
@@ -129,7 +173,7 @@ function manifest(
     updatedAt: '2026-11-22',
     status: 'experimental',
     upstream: { repository: null, reference: null, updatedAt: null, verifiedAt: null },
-    compatibility: { foundryVersions: [], integrationVersions: [], tested: [], ...compatibility },
+    compatibility: { foundry: {}, upstream: {}, tested: [], ...compatibility },
     operations: [
       {
         id: 'read',
@@ -178,7 +222,6 @@ async function fixture(
     ),
     writeFile(join(directory, 'actor-projection.json'), JSON.stringify(descriptor(field, maximum))),
     writeFile(join(directory, 'README.md'), 'Projection fixture\n'),
-    writeFile(join(directory, 'adapter.py'), 'class Adapter: pass\n'),
     writeFile(join(directory, 'binding.js'), 'return {};\n'),
     writeFile(join(directory, 'probe.js'), 'return {ready: true};\n'),
   ]);
@@ -250,90 +293,50 @@ function expectRaw(root: string, version: string | undefined, systemVersion?: st
 }
 
 describe('generation-specific Actor and Item projections', () => {
-  it('shares exact compatibility filters with runtime adapter selection', () => {
-    const compatible = {
-      systems: [systemId],
-      foundryVersions: ['14.370'],
-      integrationVersions: ['1.0'],
-    };
-    const observed = { systemId, foundryVersion: '14.370', integrationVersion: '1.0' };
-    expect(matchesIntegrationCompatibility(compatible, observed)).toBe(true);
-    for (const changed of [
-      { systemId: 'another-system' },
-      { foundryVersion: '14.371' },
-      { foundryVersion: undefined },
-      { integrationVersion: '2.0' },
-      { integrationVersion: undefined },
-    ]) {
-      expect(matchesIntegrationCompatibility(compatible, { ...observed, ...changed })).toBe(false);
+  it('keeps display fields when an executable adapter does not support the system version', async () => {
+    const root = await fixtureRoot();
+    const compatibility = { foundry: {}, upstream: { minimum: '1.0', maximum: '1.0' } };
+    await fixture(root, 14, { compatibility });
+    for (const systemVersion of ['1.0', '2.0', undefined, '2.0']) {
+      expect(projectActor(actor(), systemId, '14.370', root, systemVersion).hp?.value).toBe(14);
+      expect(projectItem(item(), systemId, '14.370', root, systemVersion).rarity).toBe('rare');
     }
     expect(
-      matchesIntegrationCompatibility(
-        { foundryVersions: [], integrationVersions: [] },
-        { systemId },
-      ),
-    ).toBe(true);
-    // A bare generation covers every build of that generation, while a full
-    // version stays an exact pin.
-    expect(
-      matchesIntegrationCompatibility(
-        { foundryVersions: ['14'], integrationVersions: [] },
-        { systemId, foundryVersion: '14.370' },
-      ),
-    ).toBe(true);
-    expect(
-      matchesIntegrationCompatibility(
-        { foundryVersions: ['14'], integrationVersions: [] },
-        { systemId, foundryVersion: '13.341' },
-      ),
+      matchesIntegrationCompatibility(compatibility, {
+        systemId,
+        foundryVersion: '14.370',
+        integrationVersion: '2.0',
+      }),
     ).toBe(false);
-    expect(
-      matchesIntegrationCompatibility(
-        { foundryVersions: [], integrationVersions: ['1'] },
-        { systemId, integrationVersion: '1.4' },
-      ),
-    ).toBe(true);
-    expect(matchesIntegrationCompatibility({ ...compatible, systems: [] }, observed)).toBe(false);
+    expect(() => validate(root, '14.370', 11, '1.0')).toThrow(/between 0 and 10/);
+    expect(() => validate(root, '14.370', 11, '2.0')).toThrow(/between 0 and 10/);
   });
 
-  it('withholds pinned fields and bounds for a different or missing system version, including cache hits', async () => {
+  it('keeps generation-specific display data outside the executable Foundry build range', async () => {
     const root = await fixtureRoot();
-    await fixture(root, 14, { compatibility: { integrationVersions: ['1.0'] } });
-    for (const systemVersion of ['2.0', undefined, '2.0']) {
-      expectRaw(root, '14.370', systemVersion);
-      expect(projectActor(actor(), systemId, '14.370', root, '1.0').hp?.value).toBe(14);
-      expect(projectItem(item(), systemId, '14.370', root, '1.0').rarity).toBe('rare');
-      expect(() => validate(root, '14.370', 11, '1.0')).toThrow(/between 0 and 10/);
-    }
-  });
-
-  it('rechecks the exact Foundry build after caching a descriptor for that generation', async () => {
-    const root = await fixtureRoot();
-    await fixture(root, 14, { compatibility: { foundryVersions: ['14.370'] } });
-    expect(projectActor(actor(), systemId, '14.370', root).hp?.value).toBe(14);
-    for (const version of ['14.371', '14', '14.370-preview']) {
-      expectRaw(root, version);
-      expect(projectActor(actor(), systemId, '14.370', root).hp?.value).toBe(14);
-    }
-  });
-
-  it('honors a systems filter and missing build identity for flat packages', async () => {
-    const root = await fixtureRoot();
-    const directory = await fixture(root, undefined, {
-      compatibility: { systems: [systemId], foundryVersions: ['14.370'] },
+    await fixture(root, 14, {
+      compatibility: { foundry: { minimum: '14.370', maximum: '14.370' } },
     });
-    expect(projectActor(actor(), systemId, '14.370', root).hp?.value).toBe(13);
-    expectRaw(root, undefined);
-    await writeFile(
-      join(directory, 'manifest.json'),
-      JSON.stringify(manifest(undefined, systemId, { systems: ['different-system'] })),
-    );
-    expectRaw(root, '14.370');
+    for (const version of ['14.370', '14.371', '14', '14.370-preview']) {
+      expect(projectActor(actor(), systemId, version, root).hp?.value).toBe(14);
+    }
+    expect(() => validate(root, '14.370', 11)).toThrow(/between 0 and 10/);
+    expect(() => validate(root, '14.371', 11)).toThrow(/between 0 and 10/);
+    expectRaw(root, '13.350');
   });
 
-  it('uses the observed system version consistently for core actor reads, item reads and patch bounds', async () => {
+  it('keeps legacy flat display descriptors independent of runtime adapter filters', async () => {
     const root = await fixtureRoot();
-    await fixture(root, 14, { compatibility: { integrationVersions: ['1.0'] } });
+    await fixture(root, undefined, {
+      compatibility: { systems: ['other-system'], foundry: { minimum: '14.370' } },
+    });
+    expect(projectActor(actor(), systemId, undefined, root).hp?.value).toBe(13);
+    expect(() => validate(root, '14.370', 999)).toThrow(/between 0 and 6/);
+  });
+
+  it('keeps native reads and mutation safeguards stable across an executable-adapter version change', async () => {
+    const root = await fixtureRoot();
+    await fixture(root, 14, { compatibility: { upstream: { minimum: '1.0', maximum: '1.0' } } });
     vi.spyOn(manifests, 'defaultPackageRoot').mockReturnValue(root);
     const provider = new SocketIOProvider({
       kind: 'socketio',
@@ -353,36 +356,21 @@ describe('generation-specific Actor and Item projections', () => {
     const dispatch = vi.fn().mockResolvedValue([]);
     Reflect.set(provider, 'modifyDocument', dispatch);
 
-    expect((await provider.getWorldInfo()).systemVersion).toBe('1.0');
-    expect((await provider.getActor(raw._id)).hp?.value).toBe(14);
-    expect((await provider.searchActors({})).actors[0]?.hp?.value).toBe(14);
-    expect((await provider.searchItems({})).items[0]?.rarity).toBe('rare');
-    await expect(
-      provider.updateActorAttribute(raw._id, { 'attributes.resource': 11 }),
-    ).rejects.toThrow(/between 0 and 10/);
+    for (const version of ['1.0', '2.0', '1.0']) {
+      worldData.system.version = version;
+      expect((await provider.getActor(raw._id)).hp?.value).toBe(14);
+      expect((await provider.searchActors({})).actors[0]?.hp?.value).toBe(14);
+      expect((await provider.searchItems({})).items[0]?.rarity).toBe('rare');
+      await expect(
+        provider.updateActorAttribute(raw._id, { 'attributes.resource': 11 }),
+      ).rejects.toThrow(/between 0 and 10/);
+    }
     expect(dispatch).not.toHaveBeenCalled();
-
-    worldData.system.version = '2.0';
-    expect((await provider.getWorldInfo()).systemVersion).toBe('2.0');
-    expect((await provider.getActor(raw._id)).hp).toBeUndefined();
-    expect((await provider.searchActors({})).actors[0]?.hp).toBeUndefined();
-    expect((await provider.searchItems({})).items[0]?.rarity).toBeUndefined();
-    await provider.updateActorAttribute(raw._id, { 'attributes.resource': 11 });
+    await provider.updateActorAttribute(raw._id, { 'attributes.resource': 9 });
     expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(dispatch).toHaveBeenCalledWith('Actor', 'update', {
-      updates: [{ _id: raw._id, 'system.attributes.resource': 11 }],
-      diff: true,
-      recursive: true,
-    });
     await expect(
       provider.updateActorAttribute(raw._id, { 'attributes.resource': Number.NaN }),
     ).rejects.toThrow(/finite scalar/);
-    expect(dispatch).toHaveBeenCalledTimes(1);
-
-    worldData.system.version = '1.0';
-    await expect(
-      provider.updateActorAttribute(raw._id, { 'attributes.resource': 11 }),
-    ).rejects.toThrow(/between 0 and 10/);
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
 

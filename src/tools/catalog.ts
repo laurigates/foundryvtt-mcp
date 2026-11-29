@@ -1,12 +1,16 @@
 /** One catalog owns MCP discovery, target resolution and dispatch. */
 import { createHash } from 'node:crypto';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
-import Ajv from 'ajv';
-import { type Capability, sourceOrder, TOOL_CAPABILITIES } from '../foundry/capabilities.js';
+import type { ValidateFunction } from 'ajv';
+import { CORE_TOOL_CAPABILITIES, ToolCapabilityRegistry } from '../foundry/capabilities.js';
 import type { TransportMode } from '../foundry/transport.js';
-import type { ProviderConfig } from '../providers/types.js';
+import { createContractAjv } from '../integrations/ajv.js';
+import type { IntegrationTool } from '../integrations/types.js';
+import type { FoundryProvider, ProviderConfig } from '../providers/types.js';
 import type { FoundrySession, FoundrySessionManager } from '../sessions/index.js';
 import type { SessionContext } from '../sessions/session.js';
+import { redactConfiguredSecrets } from '../utils/redaction.js';
+import { checkToolAvailability } from './availability.js';
 import type { ToolResult } from './base.js';
 import { getAllTools } from './definitions.js';
 import { formatWorldRefreshResult } from './handlers/world.js';
@@ -21,38 +25,79 @@ export interface CatalogTool {
   annotations?: { readOnlyHint: boolean; destructiveHint?: boolean };
 }
 
-/** dnd5e-only demos: local generators whose output is D&D 5e material. */
-const DND5E_DEMOS = new Set(['generate_npc', 'generate_loot', 'lookup_rule']);
 const MANAGEMENT = new Set([
   'list_targets',
   'get_target_status',
   'list_modules',
   'list_systems',
+  'list_operations',
   'reconnect_target',
 ]);
+
+const OPERATION_INDEX_SCHEMA = {
+  type: 'object',
+  properties: {
+    operation: { type: 'string', minLength: 1, maxLength: 256 },
+    kind: { type: 'string', enum: ['system', 'module'] },
+    id: { type: 'string', minLength: 1 },
+    offset: { type: 'integer', minimum: 0 },
+    limit: { type: 'integer', minimum: 1, maximum: 100 },
+  },
+  additionalProperties: false,
+};
+
+const READ_OPERATION_SCHEMA = {
+  type: 'object',
+  properties: {
+    operation: {
+      type: 'string',
+      minLength: 1,
+      maxLength: 256,
+      description: 'Exact operation name returned by list_operations for this target.',
+    },
+    arguments: { type: 'object', additionalProperties: true },
+  },
+  required: ['operation', 'arguments'],
+  additionalProperties: false,
+};
 
 /**
  * `TOOL_CAPABILITIES` in `foundry/capabilities.ts` is the single source of
  * truth: a tool is classified there or it stays hidden, and a write tool is one
  * whose primary capability is `writes`.
  */
-function primaryCapability(name: string): Capability | undefined {
-  return TOOL_CAPABILITIES[name]?.[0];
+function primaryCapability(name: string) {
+  return CORE_TOOL_CAPABILITIES.get(name)?.capabilities[0];
 }
 
 function isWriteTool(name: string): boolean {
-  return primaryCapability(name) === 'writes';
+  return CORE_TOOL_CAPABILITIES.get(name)?.readOnly === false;
+}
+
+function isDiagnosticTool(name: string): boolean {
+  const capability = primaryCapability(name);
+  return (
+    capability === 'connection-health' ||
+    capability === 'system-health' ||
+    capability === 'logs' ||
+    name === 'diagnose_errors'
+  );
 }
 
 /** The transport mode the target's provider configuration opens. */
-function transportMode(provider: ProviderConfig): TransportMode {
-  if (provider.kind === 'rest-api' || provider.kind === 'legacy-rest') {
-    return 'rest';
+function transportMode(config: ProviderConfig, provider: FoundryProvider): TransportMode {
+  const reported = provider.getTransportMode?.();
+  if (reported === 'socket' || reported === 'rest' || reported === 'dual') {
+    return reported;
   }
-  if (provider.kind === 'composite') {
+  if (config.kind === 'composite') {
     return 'dual';
   }
-  return provider.restUrl && provider.restApiKey ? 'dual' : 'socket';
+  if (config.kind === 'socketio') {
+    return config.restUrl && config.restApiKey ? 'dual' : 'socket';
+  }
+  // HTTP and unclassified external providers never inherit native write access.
+  return 'rest';
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -76,7 +121,7 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
-function integrationOutputSchema(
+export function integrationOutputSchema(
   name: string,
   resultSchema: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -132,6 +177,21 @@ function resourceCapability(uri: string): string {
   return 'core.read';
 }
 
+const RESOURCE_TOOLS: Readonly<Record<string, string>> = {
+  'foundry://actors': 'search_actors',
+  'foundry://items': 'search_items',
+  'foundry://scenes/current': 'get_scene_info',
+  'foundry://system/diagnostics': 'get_system_health',
+};
+
+function resourceSupported(session: FoundrySession, uri: string): boolean {
+  const tool = RESOURCE_TOOLS[uri];
+  return (
+    session.provider.capabilities.has(resourceCapability(uri)) &&
+    (!tool || session.provider.supportsTool?.(tool) !== false)
+  );
+}
+
 function jsonResult(data: Record<string, unknown>): ToolResult {
   return {
     content: [{ type: 'text', text: JSON.stringify(data, null, 2) }],
@@ -141,15 +201,16 @@ function jsonResult(data: Record<string, unknown>): ToolResult {
 
 export class ToolCatalog {
   private readonly core = new Map(getAllTools().map((definition) => [definition.name, definition]));
-  private readonly ajv = new Ajv({ allErrors: true, strict: false });
+  private readonly validators = new WeakMap<object, ValidateFunction>();
 
   constructor(private readonly sessions: FoundrySessionManager) {}
 
   private targetSchema(schema: Record<string, unknown>, required = false): Record<string, unknown> {
-    const properties = isRecord(schema.properties) ? schema.properties : {};
-    const existing = Array.isArray(schema.required) ? schema.required : [];
+    const copy = structuredClone(schema);
+    const properties = isRecord(copy.properties) ? copy.properties : {};
+    const existing = Array.isArray(copy.required) ? copy.required : [];
     return {
-      ...schema,
+      ...copy,
       type: 'object',
       properties: {
         ...properties,
@@ -164,67 +225,129 @@ export class ToolCatalog {
     };
   }
 
-  private available(session: FoundrySession, name: string): boolean {
-    const primary = primaryCapability(name);
-    if (primary === undefined) {
-      // New tools must be classified in the capability table before discovery.
-      return false;
-    }
-    if (sourceOrder(primary, transportMode(session.config.provider)).length === 0) {
-      return false;
-    }
-    if (primary === 'writes' && !session.config.writeEnabled) {
-      return false;
-    }
-    // The demos generate D&D 5e content, so they stay tied to a known system.
+  private available(
+    session: FoundrySession,
+    name: string,
+    registry = CORE_TOOL_CAPABILITIES,
+  ): boolean {
+    const specification = registry.get(name);
     if (
-      DND5E_DEMOS.has(name) &&
-      session.environment !== undefined &&
-      session.environment.system.id !== 'dnd5e'
+      !specification?.dynamic &&
+      specification?.capabilities[0] !== 'local' &&
+      session.provider.supportsTool?.(name) === false
     ) {
       return false;
     }
+    if (
+      checkToolAvailability(
+        name,
+        {
+          transport: transportMode(session.config.provider, session.provider),
+          writeEnabled: session.config.writeEnabled,
+          providerCapabilities: session.provider.capabilities,
+        },
+        registry,
+      ).status !== 'available'
+    ) {
+      return false;
+    }
+    // Local generators retain their legacy availability on every system. They
+    // generate sample content and never interpret the target world's documents.
     // A local tool needs no live connection; everything else does.
-    return primary === 'local' || (session.state === 'ready' && session.provider.isConnected());
+    return (
+      registry.get(name)?.capabilities[0] === 'local' ||
+      (session.state === 'ready' && session.provider.isConnected())
+    );
   }
 
-  /** Conflicting public schemas are withheld, never overwritten by the last target. */
-  private integrationDefinitions(): { tools: Map<string, CatalogTool>; conflicts: Set<string> } {
-    const tools = new Map<string, CatalogTool>();
-    const conflicts = new Set<string>();
-    for (const status of this.sessions.list()) {
-      const session = this.sessions.get(status.target_id);
-      if (!session || session.state !== 'ready' || !session.provider.isConnected()) {
-        continue;
-      }
-      for (const definition of session.integrations.getTools()) {
-        const tool: CatalogTool = {
-          name: definition.name,
-          description: definition.description,
-          inputSchema: definition.inputSchema,
-          outputSchema: integrationOutputSchema(definition.name, definition.outputSchema),
-          annotations: { readOnlyHint: definition.readOnly },
-        };
-        if (this.core.has(tool.name) || MANAGEMENT.has(tool.name)) {
-          conflicts.add(tool.name);
-          continue;
-        }
-        const previous = tools.get(tool.name);
-        if (
-          previous &&
-          canonical([previous.inputSchema, previous.outputSchema, previous.annotations]) !==
-            canonical([tool.inputSchema, tool.outputSchema, tool.annotations])
-        ) {
-          conflicts.add(tool.name);
-        } else {
-          tools.set(tool.name, tool);
-        }
+  private operationState(session: FoundrySession) {
+    const operations = session.integrations.getTools();
+    return {
+      operations: new Map(operations.map((operation) => [operation.name, operation])),
+      registry: new ToolCapabilityRegistry(operations),
+    };
+  }
+
+  private operationAvailable(
+    session: FoundrySession,
+    operation: IntegrationTool,
+    registry: ToolCapabilityRegistry,
+  ): boolean {
+    return (
+      operation.readOnly &&
+      registry.get(operation.name)?.dynamic === true &&
+      this.available(session, operation.name, registry)
+    );
+  }
+
+  /** The selected target owns schemas; different generations never conflict globally. */
+  private operationIndex(session: FoundrySession, parameters: Record<string, unknown>) {
+    const { operations, registry } = this.operationState(session);
+    const entries = new Map<string, Record<string, unknown>>();
+    for (const integration of session.status().integrations) {
+      for (const operation of integration.operations) {
+        entries.set(operation.name, {
+          name: operation.name,
+          kind: integration.kind,
+          id: integration.id,
+          ...(integration.foundryGeneration === undefined
+            ? {}
+            : {
+                foundryGeneration: integration.foundryGeneration,
+              }),
+          available: false,
+          reason: operation.reason ?? integration.reason ?? 'Operation is unavailable',
+        });
       }
     }
-    for (const name of conflicts) {
-      tools.delete(name);
+    for (const operation of operations.values()) {
+      const available = this.operationAvailable(session, operation, registry);
+      const entry: Record<string, unknown> = {
+        name: operation.name,
+        description: operation.description,
+        ...(operation.kind === undefined ? {} : { kind: operation.kind }),
+        ...(operation.id === undefined ? {} : { id: operation.id }),
+        ...(operation.foundryGeneration === undefined
+          ? {}
+          : {
+              foundryGeneration: operation.foundryGeneration,
+            }),
+        ...(operation.operation === undefined ? {} : { operation: operation.operation }),
+        available,
+        readOnly: operation.readOnly,
+      };
+      if (!available) {
+        entry.reason = !operation.readOnly
+          ? 'Adapter writes are unavailable; supported core writes use Socket.IO modifyDocument.'
+          : session.state !== 'ready' || !session.provider.isConnected()
+            ? 'Target is not ready'
+            : 'The target does not provide the registered named-read capability';
+      }
+      if (parameters.operation === operation.name) {
+        entry.inputSchema = structuredClone(operation.inputSchema);
+        entry.outputSchema = integrationOutputSchema(
+          operation.name,
+          structuredClone(operation.outputSchema),
+        );
+      }
+      entries.set(operation.name, entry);
     }
-    return { tools, conflicts };
+    const filtered = [...entries.values()]
+      .filter(
+        (entry) =>
+          (parameters.operation === undefined || entry.name === parameters.operation) &&
+          (parameters.kind === undefined || entry.kind === parameters.kind) &&
+          (parameters.id === undefined || entry.id === parameters.id),
+      )
+      .sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const offset = typeof parameters.offset === 'number' ? parameters.offset : 0;
+    const limit = typeof parameters.limit === 'number' ? parameters.limit : 50;
+    return {
+      operations: filtered.slice(offset, offset + limit),
+      total: filtered.length,
+      offset,
+      next_offset: offset + limit < filtered.length ? offset + limit : null,
+    };
   }
 
   list(): CatalogTool[] {
@@ -235,6 +358,15 @@ export class ToolCatalog {
         description:
           'List configured Foundry targets, connection state and capabilities. This also works while targets are offline.',
         inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      },
+      {
+        name: 'list_operations',
+        description:
+          'List system and module operations for one target, including availability and reasons. ' +
+          'Pass an exact operation name to inspect its input and result schemas before calling read_operation. ' +
+          'Package IDs and operation names are preserved exactly; results are paginated.',
+        inputSchema: this.targetSchema(OPERATION_INDEX_SCHEMA, multiple),
+        annotations: { readOnlyHint: true, destructiveHint: false },
       },
       ...['get_target_status', 'list_modules', 'list_systems', 'reconnect_target'].map((name) => ({
         name,
@@ -266,22 +398,36 @@ export class ToolCatalog {
           destructiveHint: definition.name === 'delete_actor_item',
         },
       }));
-    const integrations = [...this.integrationDefinitions().tools.values()].map((definition) => ({
-      ...definition,
-      inputSchema: this.targetSchema(definition.inputSchema, multiple),
-    }));
-    return [...metadata, ...core, ...integrations];
+    const namedReads = sessions.some((session) => {
+      if (!session) {
+        return false;
+      }
+      const { operations, registry } = this.operationState(session);
+      return [...operations.values()].some((operation) =>
+        this.operationAvailable(session, operation, registry),
+      );
+    });
+    return [
+      ...metadata,
+      ...core,
+      ...(namedReads
+        ? [
+            {
+              name: 'read_operation',
+              description:
+                'Invoke an available named read from list_operations on the selected target. ' +
+                "Arguments are validated against that target's operation schema. This tool cannot execute code or mutations.",
+              inputSchema: this.targetSchema(READ_OPERATION_SCHEMA, multiple),
+              outputSchema: integrationOutputSchema('read_operation', {}),
+              annotations: { readOnlyHint: true, destructiveHint: false },
+            },
+          ]
+        : []),
+    ];
   }
 
   async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
-    const definitions = this.integrationDefinitions();
-    if (
-      !this.core.has(name) &&
-      !MANAGEMENT.has(name) &&
-      !definitions.tools.has(name) &&
-      !definitions.conflicts.has(name) &&
-      !this.sessions.all().some((session) => session.integrations.has(name))
-    ) {
+    if (!this.core.has(name) && !MANAGEMENT.has(name) && name !== 'read_operation') {
       throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
     }
     const targetId = targetArgument(args);
@@ -289,13 +435,23 @@ export class ToolCatalog {
       this.validate({ type: 'object', properties: {}, additionalProperties: false }, args);
       return jsonResult({
         targets: this.sessions.list(),
-        catalog_conflicts: [...this.integrationDefinitions().conflicts],
+        catalog_conflicts: [],
       });
     }
     const session = this.sessions.resolve(targetId);
     let context = session.captureContext();
     const parameters = { ...args };
     delete parameters.target_id;
+    if (name === 'list_operations') {
+      this.validate(OPERATION_INDEX_SCHEMA, parameters);
+      return this.attribute(
+        context,
+        jsonResult({
+          ...this.provenance(context),
+          ...this.operationIndex(session, parameters),
+        }),
+      );
+    }
     if (MANAGEMENT.has(name)) {
       this.validate({ type: 'object', properties: {}, additionalProperties: false }, parameters);
       if (name === 'get_target_status') {
@@ -314,7 +470,7 @@ export class ToolCatalog {
       return jsonResult({
         target_id: session.config.id,
         target_state: session.state,
-        integrations: session.integrations.list().filter((entry) => entry.kind === kind),
+        integrations: session.status().integrations.filter((entry) => entry.kind === kind),
       });
     }
 
@@ -355,6 +511,7 @@ export class ToolCatalog {
               session.diagnosticsClient,
               session.diagnosticSystem,
             ),
+            name,
           );
         }
         const result = await session.run(
@@ -369,33 +526,43 @@ export class ToolCatalog {
           { write: isWriteTool(name), refreshCache: true },
         );
         session.assertContextCurrent(context, isWriteTool(name));
-        return this.attribute(context, result);
+        return this.attribute(context, result, name);
       } catch (error) {
         return this.executionError(context, error);
       }
     }
 
-    if (definitions.conflicts.has(name)) {
-      return this.error(
-        context,
-        'tool_schema_conflict',
-        `Conflicting definitions for tool ${name}`,
+    this.validate(READ_OPERATION_SCHEMA, parameters);
+    const operationName = parameters.operation;
+    const operationArgs = parameters.arguments;
+    if (typeof operationName !== 'string' || !isRecord(operationArgs)) {
+      throw new McpError(
+        ErrorCode.InvalidParams,
+        'An operation name and arguments object are required',
       );
     }
-    const integration = definitions.tools.get(name);
-    if (!integration || !session.integrations.has(name)) {
+    const { operations, registry } = this.operationState(session);
+    const integration: IntegrationTool | undefined = operations.get(operationName);
+    if (
+      !integration ||
+      !this.operationAvailable(session, integration, registry) ||
+      !session.integrations.has(operationName)
+    ) {
       return this.error(
         context,
         'unsupported_operation',
-        `Tool ${name} is unavailable on target ${session.config.id}`,
+        `Named read ${operationName} is unavailable on target ${session.config.id}`,
       );
     }
-    this.validate(integration.inputSchema, parameters);
+    this.validate(integration.inputSchema, operationArgs);
     try {
-      const result = await session.run(() => session.integrations.call(name, parameters), {
-        write: !integration.annotations?.readOnlyHint,
-      });
-      session.assertContextCurrent(context, !integration.annotations?.readOnlyHint);
+      const result = await session.run(
+        () => session.integrations.call(operationName, operationArgs),
+        {
+          write: false,
+        },
+      );
+      session.assertContextCurrent(context);
       return this.attribute(context, jsonResult({ ...this.provenance(context), result }));
     } catch (error) {
       return this.executionError(context, error);
@@ -406,11 +573,11 @@ export class ToolCatalog {
     const statuses = this.sessions.list();
     return statuses.flatMap((status) => {
       const session = this.sessions.get(status.target_id);
-      if (!session || session.state !== 'ready' || !session.provider.isConnected()) {
+      if (session?.state !== 'ready' || !session.provider.isConnected()) {
         return [];
       }
       const available = getAllResources().filter((resource) =>
-        session.provider.capabilities.has(resourceCapability(resource.uri)),
+        resourceSupported(session, resource.uri),
       );
       const qualified = available.map((resource) => ({
         ...resource,
@@ -446,31 +613,54 @@ export class ToolCatalog {
     if (!resource) {
       throw new McpError(ErrorCode.InvalidParams, `Unknown resource URI: ${uri}`);
     }
-    const capability = resourceCapability(legacyUri);
-    if (!session.provider.capabilities.has(capability)) {
+    if (!resourceSupported(session, legacyUri)) {
       throw new McpError(
         ErrorCode.InvalidParams,
         `Resource is unsupported on target ${session.config.id}`,
       );
     }
     const context = session.captureContext();
-    const result = await session.run(
-      () => routeResourceRequest(legacyUri, session.provider, session.diagnosticsClient),
-      { refreshCache: true },
-    );
+    const result = await session
+      .run(() => routeResourceRequest(legacyUri, session.provider, session.diagnosticsClient), {
+        refreshCache: true,
+      })
+      .catch((error: unknown) => {
+        throw this.redactedException(context, error);
+      });
     session.assertContextCurrent(context);
     return {
-      contents: result.contents.map((content) => ({ ...content, uri })),
+      contents: result.contents.map((content) => ({
+        ...content,
+        // This handler serializes JSON before returning. Redact decoded values
+        // so quotes and escapes in a credential cannot bypass the boundary.
+        ...(legacyUri === 'foundry://system/diagnostics'
+          ? {
+              text: JSON.stringify(
+                this.diagnosticPayload(context, JSON.parse(content.text)),
+                null,
+                2,
+              ),
+            }
+          : {}),
+        uri,
+      })),
       _meta: this.provenance(context),
     };
   }
 
   private validate(schema: object, args: Record<string, unknown>): void {
-    const validate = this.ajv.compile(schema);
+    // A schema resource belongs to its target. Two generations may legitimately
+    // reuse an $id with different contracts, so never share an Ajv resource cache.
+    const ajv = createContractAjv();
+    let validate = this.validators.get(schema);
+    if (!validate) {
+      validate = ajv.compile(schema);
+      this.validators.set(schema, validate);
+    }
     if (!validate(args)) {
       throw new McpError(
         ErrorCode.InvalidParams,
-        `Invalid arguments: ${this.ajv.errorsText(validate.errors)}`,
+        `Invalid arguments: ${ajv.errorsText(validate.errors)}`,
       );
     }
   }
@@ -483,25 +673,103 @@ export class ToolCatalog {
     };
   }
 
-  private attribute(context: SessionContext, result: ToolResult): ToolResult {
+  private diagnosticPayload<T>(context: SessionContext, payload: T): T {
+    const configuration = this.sessions.get(context.target_id)?.config.provider;
+    return JSON.parse(
+      JSON.stringify(payload, (_key, value: unknown) =>
+        typeof value === 'string' ? redactConfiguredSecrets(value, configuration) : value,
+      ),
+    ) as T;
+  }
+
+  private attribute(context: SessionContext, result: ToolResult, toolName?: string): ToolResult {
+    // A successful diagnostic can contain upstream error bodies or log entries.
+    // Only diagnostic content is sanitized; game results and provenance retain
+    // their original values, even when they happen to match a configured secret.
+    const diagnostic = toolName !== undefined && isDiagnosticTool(toolName);
     return {
       ...result,
+      ...(diagnostic
+        ? {
+            content: this.diagnosticPayload(context, result.content),
+            ...(result.structuredContent === undefined
+              ? {}
+              : {
+                  structuredContent: this.diagnosticPayload(context, result.structuredContent),
+                }),
+          }
+        : {}),
       // Provenance is additive: existing clients keep their content[0] and payload shape.
       _meta: { ...result._meta, ...this.provenance(context) },
     };
   }
 
   private error(context: SessionContext, code: string, message: string): ToolResult {
-    const result = this.attribute(context, jsonResult({ error: { code, message } }));
+    const configuration = this.sessions.get(context.target_id)?.config.provider;
+    const result = this.attribute(
+      context,
+      jsonResult({
+        error: {
+          code: redactConfiguredSecrets(code, configuration),
+          message: redactConfiguredSecrets(message, configuration),
+        },
+      }),
+    );
     // SDK clients validate any structuredContent against the success output schema,
     // including errors. Error details stay in content and provenance stays in _meta.
     delete result.structuredContent;
     return { ...result, isError: true };
   }
 
+  private redactedException(context: SessionContext, error: unknown): unknown {
+    const configuration = this.sessions.get(context.target_id)?.config.provider;
+    if (error instanceof McpError) {
+      const message = redactConfiguredSecrets(error.message, configuration);
+      let data: unknown;
+      let dataChanged = false;
+      if (error.data !== undefined) {
+        try {
+          const original = JSON.stringify(error.data);
+          const sanitized = JSON.stringify(error.data, (_key, value: unknown) =>
+            typeof value === 'string' ? redactConfiguredSecrets(value, configuration) : value,
+          );
+          dataChanged = original !== sanitized;
+          data = sanitized === undefined ? undefined : JSON.parse(sanitized);
+        } catch {
+          // Non-JSON diagnostics cannot cross MCP; do not propagate an arbitrary
+          // provider object or a circular graph containing private configuration.
+          dataChanged = true;
+        }
+      }
+      if (message !== error.message || dataChanged) {
+        const prefix = `MCP error ${error.code}: `;
+        return new McpError(
+          error.code,
+          message.startsWith(prefix) ? message.slice(prefix.length) : message,
+          data,
+        );
+      }
+      return error;
+    }
+    if (error instanceof Error) {
+      const message = redactConfiguredSecrets(error.message, configuration);
+      const code = 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+      const publicCode =
+        code === undefined ? undefined : redactConfiguredSecrets(code, configuration);
+      if (message !== error.message || publicCode !== code) {
+        const publicError = new Error(message);
+        if (publicCode !== undefined) {
+          Reflect.set(publicError, 'code', publicCode);
+        }
+        return publicError;
+      }
+    }
+    return typeof error === 'string' ? redactConfiguredSecrets(error, configuration) : error;
+  }
+
   private executionError(context: SessionContext, error: unknown): ToolResult {
     if (error instanceof McpError) {
-      throw error;
+      throw this.redactedException(context, error);
     }
     const code =
       isRecord(error) && typeof error.code === 'string' ? error.code : 'execution_failed';

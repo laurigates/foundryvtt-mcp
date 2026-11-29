@@ -1,19 +1,24 @@
 import { readFileSync } from 'node:fs';
+import { extname, isAbsolute } from 'node:path';
 import { z } from 'zod';
 import { resolveTransportPlan } from '../foundry/transport.js';
+import {
+  type IntegrationPackageLocation,
+  IntegrationPackageLocationSchema,
+} from '../integrations/manifest.js';
 import type {
+  ExecutionProviderConfig,
   ProviderConfig,
-  RestApiProviderConfig,
   SocketIOProviderConfig,
 } from '../providers/types.js';
 
 const HttpUrl = z
   .string()
   .url()
-  .refine(
-    (value) => ['http:', 'https:'].includes(new URL(value).protocol),
-    'Expected an HTTP(S) URL',
-  );
+  .refine((value) => {
+    const url = new URL(value);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password;
+  }, 'Expected an HTTP(S) URL without embedded credentials');
 const SocketProviderSchema = z
   .object({
     kind: z.literal('socketio'),
@@ -36,30 +41,87 @@ const LegacyRestProviderSchema = SocketProviderSchema.omit({
   kind: z.literal('legacy-rest'),
   apiKey: z.string().min(1),
 });
-const RestApiProviderSchema = z
+const identity = {
+  expectedWorldId: z.string().min(1).optional(),
+  expectedOrigin: HttpUrl.optional(),
+};
+const LocalRestApiProviderSchema = z
   .object({
-    kind: z.literal('rest-api'),
+    kind: z.literal('local-rest-api'),
+    baseUrl: HttpUrl,
+    apiKey: z.string().min(1),
+    timeout: z.number().int().positive().default(10000),
+    ...identity,
+  })
+  .strict();
+const ThreeHatsProviderSchema = z
+  .object({
+    kind: z.literal('threehats'),
     relayUrl: HttpUrl,
     apiKey: z.string().min(1),
     clientId: z.string().min(1),
-    runtimeMode: z.enum(['named', 'execute-js']).optional(),
-    runtimePath: z.string().startsWith('/').optional(),
-    executeJsPath: z.string().startsWith('/').optional(),
     timeout: z.number().int().positive().default(10000),
-    expectedWorldId: z.string().min(1).optional(),
-    expectedOrigin: HttpUrl.optional(),
+    ...identity,
   })
   .strict();
-
+const RestApiProviderSchema = z
+  .object({
+    kind: z.literal('rest-api'),
+    contract: z.literal('foundry-mcp-named-v1'),
+    relayUrl: HttpUrl,
+    apiKey: z.string().min(1),
+    clientId: z.string().min(1),
+    runtimePath: z
+      .string()
+      .refine(
+        (value) => value.startsWith('/') && !value.startsWith('//') && !/[?#]|:\/\//.test(value),
+        'Expected an explicit path on the configured endpoint',
+      ),
+    operations: z
+      .array(
+        z
+          .string()
+          .regex(/^[A-Za-z][A-Za-z0-9_.-]*(?:#probe)?$/)
+          .refine((name) => name !== 'core.modify_document', 'Document writes use Socket.IO'),
+      )
+      .default([]),
+    timeout: z.number().int().positive().default(10000),
+    ...identity,
+  })
+  .strict();
+const ExternalProviderSchema = z
+  .object({
+    kind: z.literal('external'),
+    id: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/),
+    modulePath: z
+      .string()
+      .refine(
+        (value) =>
+          isAbsolute(value) &&
+          !value.startsWith('//') &&
+          ['.js', '.mjs', '.cjs'].includes(extname(value)),
+        'Expected an absolute local JavaScript file path',
+      ),
+    options: z.record(z.string(), z.unknown()).default({}),
+    ...identity,
+  })
+  .strict();
+const executionSchemas = [
+  LocalRestApiProviderSchema,
+  ThreeHatsProviderSchema,
+  RestApiProviderSchema,
+  ExternalProviderSchema,
+] as const;
+const ExecutionProviderSchema = z.discriminatedUnion('kind', executionSchemas);
 const ProviderConfigSchema = z.discriminatedUnion('kind', [
   SocketProviderSchema,
   LegacyRestProviderSchema,
-  RestApiProviderSchema,
+  ...executionSchemas,
   z
     .object({
       kind: z.literal('composite'),
       core: SocketProviderSchema,
-      execution: RestApiProviderSchema,
+      execution: ExecutionProviderSchema,
     })
     .strict(),
 ]);
@@ -78,6 +140,7 @@ const TargetSchema = z
     expectedOrigin: HttpUrl.optional(),
     writeEnabled: z.boolean().default(false),
     integrationsEnabled: z.boolean().default(true),
+    integrationPackages: z.array(IntegrationPackageLocationSchema).default([]),
   })
   .strict()
   .superRefine((target, ctx) => {
@@ -115,7 +178,7 @@ const TargetSchema = z
     const execution =
       target.provider.kind === 'composite'
         ? target.provider.execution
-        : target.provider.kind === 'rest-api'
+        : target.provider.kind !== 'socketio' && target.provider.kind !== 'legacy-rest'
           ? target.provider
           : undefined;
     if (
@@ -142,31 +205,15 @@ const TargetSchema = z
         message: 'Target and provider expectedOrigin values must agree',
       });
     }
-    if (execution) {
-      // An explicit JS path is the opt-in for the historical transport. Without
-      // one, the relay receives named operations and never script source.
-      const mode =
-        execution.runtimeMode ?? (execution.executeJsPath === undefined ? 'named' : 'execute-js');
-      if (mode === 'named' && execution.executeJsPath !== undefined) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['provider'],
-          message: "executeJsPath requires runtimeMode 'execute-js'",
-        });
-      }
-      if (mode === 'execute-js' && execution.runtimePath !== undefined) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['provider'],
-          message: "runtimePath requires runtimeMode 'named'",
-        });
-      }
-    }
   });
 
 /** A relay target may declare its world on the provider instead of on the target. */
 function providerWorldId(provider: z.infer<typeof ProviderConfigSchema>): string | undefined {
-  if (provider.kind === 'rest-api') {
+  if (
+    provider.kind !== 'socketio' &&
+    provider.kind !== 'legacy-rest' &&
+    provider.kind !== 'composite'
+  ) {
     return provider.expectedWorldId;
   }
   if (provider.kind === 'composite') {
@@ -206,6 +253,7 @@ export interface TargetConfig {
   expectedOrigin?: string;
   writeEnabled: boolean;
   integrationsEnabled: boolean;
+  integrationPackages?: IntegrationPackageLocation[];
 }
 
 export interface LegacyFoundryConfig {
@@ -232,7 +280,7 @@ function resolveProviderSecrets(input: unknown, env: NodeJS.ProcessEnv): unknown
     return input;
   }
   const result = { ...input };
-  for (const field of ['username', 'password', 'apiKey', 'restApiKey']) {
+  for (const field of ['username', 'password', 'apiKey', 'restApiKey', 'token', 'secret']) {
     const reference = result[`${field}Env`];
     if (reference === undefined) {
       continue;
@@ -251,6 +299,9 @@ function resolveProviderSecrets(input: unknown, env: NodeJS.ProcessEnv): unknown
     }
     result[field] = value;
     delete result[`${field}Env`];
+  }
+  if (result.kind === 'external') {
+    result.options = resolveProviderSecrets(result.options, env);
   }
   if (result.kind === 'composite') {
     result.core = resolveProviderSecrets(result.core, env);
@@ -279,29 +330,23 @@ function socketConfig(
   };
 }
 
-function relayConfig(
-  input: z.infer<typeof RestApiProviderSchema>,
+function executionConfig(
+  input: z.infer<typeof ExecutionProviderSchema>,
   target: z.infer<typeof TargetSchema>,
-): RestApiProviderConfig {
+): ExecutionProviderConfig {
   const worldId = target.expectedWorldId ?? input.expectedWorldId;
-  const origin = target.expectedOrigin ?? input.expectedOrigin;
-  // An explicit JS path is the opt-in for the historical transport; otherwise the
-  // relay receives named operations and no script source.
-  const runtimeMode =
-    input.runtimeMode ?? (input.executeJsPath === undefined ? 'named' : 'execute-js');
+  // In a composite the native connection verifies its origin. The local bridge
+  // reports no origin today, so do not turn the expected origin into an observation.
+  const origin =
+    input.expectedOrigin ??
+    (target.provider.kind === 'composite' && input.kind === 'local-rest-api'
+      ? undefined
+      : target.expectedOrigin);
   return {
-    kind: 'rest-api',
-    relayUrl: input.relayUrl,
-    apiKey: input.apiKey,
-    clientId: input.clientId,
-    runtimeMode,
-    timeout: input.timeout,
-    writeEnabled: target.writeEnabled,
-    ...(input.runtimePath !== undefined ? { runtimePath: input.runtimePath } : {}),
-    ...(input.executeJsPath !== undefined ? { executeJsPath: input.executeJsPath } : {}),
+    ...input,
     ...(worldId !== undefined ? { expectedWorldId: worldId } : {}),
     ...(origin !== undefined ? { expectedOrigin: origin } : {}),
-  };
+  } as ExecutionProviderConfig;
 }
 
 function parseTargets(input: unknown, env: NodeJS.ProcessEnv): TargetConfig[] {
@@ -333,10 +378,10 @@ function parseTargets(input: unknown, env: NodeJS.ProcessEnv): TargetConfig[] {
         ? {
             kind: 'composite',
             core: socketConfig(target.provider.core, target.writeEnabled),
-            execution: relayConfig(target.provider.execution, target),
+            execution: executionConfig(target.provider.execution, target),
           }
-        : target.provider.kind === 'rest-api'
-          ? relayConfig(target.provider, target)
+        : target.provider.kind !== 'socketio' && target.provider.kind !== 'legacy-rest'
+          ? executionConfig(target.provider, target)
           : target.provider.kind === 'legacy-rest'
             ? {
                 ...socketConfig({ ...target.provider, kind: 'socketio' }, target.writeEnabled),
@@ -349,6 +394,7 @@ function parseTargets(input: unknown, env: NodeJS.ProcessEnv): TargetConfig[] {
       provider,
       writeEnabled: target.writeEnabled,
       integrationsEnabled: target.integrationsEnabled,
+      integrationPackages: target.integrationPackages,
       ...(target.label !== undefined ? { label: target.label } : {}),
       ...(target.expectedWorldId !== undefined ? { expectedWorldId: target.expectedWorldId } : {}),
       ...(target.expectedOrigin !== undefined ? { expectedOrigin: target.expectedOrigin } : {}),
@@ -381,6 +427,14 @@ export function loadTargetConfiguration(
 }
 
 /** Compatibility conversion only: existing variables describe exactly one target. */
+function parseEnvironmentJson(value: string, variable: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw new Error(`${variable} must contain valid JSON`);
+  }
+}
+
 export function normalizeLegacyTarget(
   foundry: LegacyFoundryConfig,
   env: NodeJS.ProcessEnv = process.env,
@@ -394,16 +448,28 @@ export function normalizeLegacyTarget(
     ...socket,
     ...(plan.mode === 'dual' ? { restUrl, restApiKey: apiKey } : {}),
   };
+  if (
+    env.FOUNDRY_REST_RUNTIME_MODE !== undefined ||
+    env.FOUNDRY_REST_EXECUTE_JS_PATH !== undefined
+  ) {
+    throw new Error(
+      'Script execution and runtimeMode configuration were removed; configure a named read provider',
+    );
+  }
   const relay = {
-    kind: 'rest-api',
+    kind: kind === 'rest-api' ? 'rest-api' : 'threehats',
     relayUrl: env.FOUNDRY_REST_RELAY_URL,
     apiKey: env.FOUNDRY_REST_API_KEY,
     clientId: env.FOUNDRY_REST_CLIENT_ID,
     timeout: foundry.timeout,
-    ...(env.FOUNDRY_REST_RUNTIME_MODE ? { runtimeMode: env.FOUNDRY_REST_RUNTIME_MODE } : {}),
-    ...(env.FOUNDRY_REST_RUNTIME_PATH ? { runtimePath: env.FOUNDRY_REST_RUNTIME_PATH } : {}),
-    ...(env.FOUNDRY_REST_EXECUTE_JS_PATH
-      ? { executeJsPath: env.FOUNDRY_REST_EXECUTE_JS_PATH }
+    ...(kind === 'rest-api'
+      ? {
+          contract: env.FOUNDRY_REST_CONTRACT,
+          runtimePath: env.FOUNDRY_REST_RUNTIME_PATH,
+          operations: env.FOUNDRY_REST_OPERATIONS_JSON
+            ? parseEnvironmentJson(env.FOUNDRY_REST_OPERATIONS_JSON, 'FOUNDRY_REST_OPERATIONS_JSON')
+            : [],
+        }
       : {}),
   };
   let provider: unknown;
@@ -411,19 +477,32 @@ export function normalizeLegacyTarget(
     provider = direct;
   } else if (kind === 'legacy-rest') {
     provider = { kind, baseUrl: plan.restBaseUrl ?? url, ...socket, apiKey };
-  } else if (kind === 'rest-api') {
+  } else if (kind === 'local-rest-api') {
+    provider = { kind, baseUrl: restUrl ?? url, apiKey, timeout: foundry.timeout };
+  } else if (kind === 'rest-api' || kind === 'threehats') {
     provider = relay;
   } else if (kind === 'composite') {
     provider = { kind, core: direct, execution: relay };
   } else {
-    throw new Error(`Unsupported FOUNDRY_PROVIDER: ${kind}`);
+    throw new Error(
+      `Unsupported FOUNDRY_PROVIDER: ${kind}; configure external providers in the targets file`,
+    );
   }
+
   const [target] = parseTargets(
     [
       {
         id: env.FOUNDRY_TARGET_ID ?? 'default',
         provider,
         writeEnabled,
+        ...(env.FOUNDRY_INTEGRATION_PACKAGES_JSON
+          ? {
+              integrationPackages: parseEnvironmentJson(
+                env.FOUNDRY_INTEGRATION_PACKAGES_JSON,
+                'FOUNDRY_INTEGRATION_PACKAGES_JSON',
+              ),
+            }
+          : {}),
         ...(env.FOUNDRY_EXPECTED_WORLD_ID
           ? { expectedWorldId: env.FOUNDRY_EXPECTED_WORLD_ID }
           : {}),
@@ -441,25 +520,28 @@ export function normalizeLegacyTarget(
 /** This projection exists for old configuration consumers, never for target selection. */
 export function legacyConfigForTarget(target: TargetConfig): LegacyFoundryConfig {
   const provider = target.provider.kind === 'composite' ? target.provider.core : target.provider;
+  const isRelay = provider.kind === 'rest-api' || provider.kind === 'threehats';
+  const native =
+    provider.kind === 'socketio' || provider.kind === 'legacy-rest' ? provider : undefined;
   return {
-    url: provider.kind === 'rest-api' ? provider.relayUrl : provider.baseUrl,
-    socketPath:
-      provider.kind === 'rest-api' ? '/socket.io/' : (provider.socketPath ?? '/socket.io/'),
-    timeout: provider.timeout ?? 10000,
-    retryAttempts: provider.kind === 'rest-api' ? 0 : (provider.retryAttempts ?? 3),
-    retryDelay: provider.kind === 'rest-api' ? 0 : (provider.retryDelay ?? 1000),
+    url:
+      provider.kind === 'external'
+        ? `external:${provider.id}`
+        : isRelay
+          ? provider.relayUrl
+          : provider.baseUrl,
+    socketPath: native?.socketPath ?? '/socket.io/',
+    timeout: 'timeout' in provider ? (provider.timeout ?? 10000) : 10000,
+    retryAttempts: native?.retryAttempts ?? 0,
+    retryDelay: native?.retryDelay ?? 1000,
     writeEnabled: target.writeEnabled,
     ...(provider.kind === 'socketio' && provider.restApiKey !== undefined
       ? { apiKey: provider.restApiKey, restUrl: provider.restUrl }
       : 'apiKey' in provider
         ? { apiKey: provider.apiKey }
         : {}),
-    ...('username' in provider && provider.username !== undefined
-      ? { username: provider.username }
-      : {}),
-    ...('password' in provider && provider.password !== undefined
-      ? { password: provider.password }
-      : {}),
-    ...('userId' in provider && provider.userId !== undefined ? { userId: provider.userId } : {}),
+    ...(native?.username !== undefined ? { username: native.username } : {}),
+    ...(native?.password !== undefined ? { password: native.password } : {}),
+    ...(native?.userId !== undefined ? { userId: native.userId } : {}),
   };
 }

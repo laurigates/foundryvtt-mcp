@@ -45,6 +45,27 @@ describe('Config', () => {
   });
 
   describe('valid configuration', () => {
+    it('accepts an explicit non-HTTP provider without fabricating a legacy Foundry URL', async () => {
+      process.env = {
+        NODE_ENV: 'test',
+        FOUNDRY_TARGETS_JSON: JSON.stringify([
+          {
+            id: 'external-world',
+            provider: {
+              kind: 'external',
+              id: 'custom-transport',
+              modulePath: '/opt/fixture/provider.mjs',
+              options: {},
+            },
+          },
+        ]),
+      };
+      const { config, resetConfig } = await import('../index.js');
+      resetConfig();
+      expect(config.foundry.url).toBe('external:custom-transport');
+      expect(config.targets[0]?.provider.kind).toBe('external');
+    });
+
     it('loads explicit targets without requiring a legacy FOUNDRY_URL', async () => {
       process.env = {
         NODE_ENV: 'test',
@@ -60,7 +81,7 @@ describe('Config', () => {
               id: 'b',
               expectedWorldId: 'world-b',
               provider: {
-                kind: 'rest-api',
+                kind: 'threehats',
                 relayUrl: 'http://relay.test',
                 apiKey: 'relay-key',
                 clientId: 'client-b',
@@ -75,10 +96,10 @@ describe('Config', () => {
       expect(config.targets.map((target) => target.writeEnabled)).toEqual([false, false]);
     });
 
-    it('supports the relay environment configuration with its separate credentials', async () => {
+    it('supports explicit ThreeHats configuration with its separate relay credentials', async () => {
       process.env = {
         NODE_ENV: 'test',
-        FOUNDRY_PROVIDER: 'rest-api',
+        FOUNDRY_PROVIDER: 'threehats',
         FOUNDRY_REST_RELAY_URL: 'http://relay.test',
         FOUNDRY_REST_API_KEY: 'relay-key',
         FOUNDRY_REST_CLIENT_ID: 'client-b',
@@ -86,7 +107,7 @@ describe('Config', () => {
       const { config, resetConfig } = await import('../index.js');
       resetConfig();
       expect(config.targets).toHaveLength(1);
-      expect(config.targets[0]?.provider).toMatchObject({ kind: 'rest-api', apiKey: 'relay-key' });
+      expect(config.targets[0]?.provider).toMatchObject({ kind: 'threehats', apiKey: 'relay-key' });
     });
 
     it('should load configuration from environment variables', async () => {

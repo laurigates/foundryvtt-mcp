@@ -53,7 +53,8 @@ test('generated package is current, deterministic and contains the explicit publ
   assert.equal(manifest.upstream.reference, '3.3.4@85ab971406623fb1c5d01eb1f093fe4855ede6e4');
   assert.equal(manifest.upstream.verifiedAt, null);
   assert.deepEqual(manifest.compatibility.tested, []);
-  assert.deepEqual(manifest.compatibility.integrationVersions, []);
+  assert.deepEqual(manifest.compatibility.upstream, { minimum: '3.3.4', verified: null, maximum: '3.3.4' });
+  assert.deepEqual(manifest.compatibility.foundry, { minimum: '14', verified: null, maximum: '14' });
   for (const operation of manifest.operations) {
     assert.equal(typeof operation.readOnly, 'boolean');
     assert.equal(operation.inputSchema.type, 'object');

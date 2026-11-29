@@ -43,11 +43,11 @@ function deferred<T>() {
 function provider() {
   const instance = new RestApiProvider({
     kind: 'rest-api',
-    runtimeMode: 'execute-js',
+    contract: 'foundry-mcp-named-v1',
+    runtimePath: '/named',
     relayUrl: 'http://relay.test',
     apiKey: 'test-key',
     clientId: 'test-client',
-    writeEnabled: true,
   });
   Reflect.set(instance, '_isConnected', true);
   Reflect.set(instance, 'worldData', snapshot('original'));
@@ -60,7 +60,7 @@ describe('Relay operation context', () => {
     const response = deferred<unknown>();
     Reflect.set(
       instance,
-      'requestScript',
+      'requestOperation',
       vi.fn(() => response.promise),
     );
     const context = new ProviderOperationContext(() => {});
@@ -75,48 +75,14 @@ describe('Relay operation context', () => {
     await instance.disconnect();
   });
 
-  it('does not apply a mutation acknowledgement after its session context expires', async () => {
+  it('does not create a REST mutation continuation in the first place', async () => {
     const instance = provider();
-    const response = deferred<unknown>();
-    vi.spyOn(instance, 'execute').mockImplementation(() => response.promise);
-    const context = new ProviderOperationContext(() => {});
-    const pending = withOperationContext(context, () => instance.deleteActorItem(actorId, itemId));
-    const rejected = expect(pending).rejects.toMatchObject({ code: 'outcome_unknown' });
-    const newer = snapshot('newer');
-    Reflect.set(instance, 'worldData', newer);
-    context.finish();
-    response.resolve([itemId]);
-    await rejected;
-    expect(newer.actors[0]?.items).toHaveLength(1);
-    await instance.disconnect();
-  });
-
-  it('leaves a concurrently refreshed snapshot untouched for direct provider consumers', async () => {
-    const instance = provider();
-    const response = deferred<unknown>();
-    vi.spyOn(instance, 'execute').mockImplementation(() => response.promise);
-    const pending = instance.deleteActorItem(actorId, itemId);
-    const newer = snapshot('newer');
-    Reflect.set(instance, 'worldData', newer);
-    response.resolve([itemId]);
-    await pending;
-    expect(newer.actors[0]?.items).toHaveLength(1);
-    await instance.disconnect();
-  });
-
-  it('rejects a mutation result belonging to a replaced provider generation', async () => {
-    const instance = provider();
-    const response = deferred<unknown>();
-    vi.spyOn(instance, 'execute').mockImplementation(() => response.promise);
-    const pending = instance.deleteActorItem(actorId, itemId);
-    const rejected = expect(pending).rejects.toMatchObject({ code: 'outcome_unknown' });
-    Reflect.set(instance, 'generation', instance.getGeneration() + 1);
-    const newer = snapshot('newer');
-    Reflect.set(instance, 'worldData', newer);
-    response.resolve([itemId]);
-    await rejected;
-    expect(newer.actors[0]?.items).toHaveLength(1);
-    await instance.disconnect();
+    const send = vi.spyOn(instance, 'execute');
+    await expect(instance.deleteActorItem(actorId, itemId)).rejects.toMatchObject({
+      code: 'unsupported_operation',
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(instance.getWorldData()?.actors[0]?.items).toHaveLength(1);
   });
 
   it('does not clear a replacement connection when an older connect fails late', async () => {

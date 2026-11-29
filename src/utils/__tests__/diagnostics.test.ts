@@ -286,3 +286,123 @@ describe('DiagnosticSystem REST bridge install hints (#327)', () => {
     expect(output).not.toMatch(/Install the "Foundry Local REST API" module/);
   });
 });
+
+describe('DiagnosticSystem explicit provider ports', () => {
+  const health = {
+    timestamp: '2026-01-01T00:00:00.000Z',
+    server: { foundryVersion: '14.343', systemVersion: '6.1.1', worldId: 'world' },
+    users: { total: 1, active: 1, gm: 1 },
+    modules: { total: 0, active: 0 },
+    performance: { connectedClients: 1 },
+    logs: { bufferSize: 0, recentErrors: 0, recentWarnings: 0, errorRate: 0 },
+    status: 'healthy',
+  };
+
+  function provider(kind: 'local-rest-api' | 'threehats' | 'rest-api' | 'external') {
+    const tools = new Set(['search_actors', 'search_items']);
+    const capabilities = new Set(['core.read']);
+    if (kind === 'local-rest-api') {
+      tools.add('get_system_health').add('get_scene_info').add('roll_dice');
+      capabilities.add('diagnostics.read');
+    }
+    return {
+      kind,
+      capabilities,
+      supportsTool: (name: string) => tools.has(name),
+      testConnection: vi.fn().mockResolvedValue(true),
+      isConnected: () => true,
+      getTransportMode: () => 'rest' as const,
+      getConnectionReport: () => ({
+        mode: 'rest' as const,
+        socket: { used: false, connected: false },
+        rest: { configured: true, baseUrl: 'http://selected-provider.test', reachable: true },
+      }),
+      get: vi.fn(async (url: string) => {
+        if (kind === 'local-rest-api' && url === '/api/diagnostics/health') {
+          return { status: 200, data: { success: true, data: health } };
+        }
+        throw new Error(`Unsupported route: ${url}`);
+      }),
+      rollDice: vi.fn().mockResolvedValue({ total: 11, source: 'server' }),
+      searchActors: vi.fn().mockResolvedValue({ actors: [] }),
+      searchItems: vi.fn().mockResolvedValue({ items: [] }),
+      getCurrentScene: vi.fn().mockResolvedValue({ name: 'Scene' }),
+    };
+  }
+
+  function diagnostic(selected: ReturnType<typeof provider>) {
+    return new DiagnosticSystem(
+      selected as unknown as ConstructorParameters<typeof DiagnosticSystem>[0],
+      { url: 'http://unrelated-native.test', apiKey: 'stale-global-key' },
+    );
+  }
+
+  it.each(['local-rest-api', 'threehats', 'rest-api', 'external'] as const)(
+    'uses observed %s connectivity and authentication without a legacy /api/world probe',
+    async (kind) => {
+      const selected = provider(kind);
+      await expect(probe(diagnostic(selected))).resolves.toBe(true);
+      await expect(authenticate(diagnostic(selected))).resolves.toEqual({ valid: true });
+      expect(selected.get).not.toHaveBeenCalled();
+    },
+  );
+
+  it('reports ThreeHats API-key authentication without probing unsupported dice, scenes or diagnostics', async () => {
+    const selected = provider('threehats');
+    const system = diagnostic(selected);
+    const report = await system.performHealthCheck();
+    expect(report.authentication).toMatchObject({ method: 'api-key', status: 'valid' });
+    expect(report.restApiAvailable).toBe(true);
+    expect(report.websocketAvailable).toBe(false);
+    expect(report.features).toEqual({
+      diceRolling: false,
+      actorSearch: true,
+      itemSearch: true,
+      sceneData: false,
+      diagnostics: false,
+    });
+    expect(selected.get).not.toHaveBeenCalled();
+    expect(selected.rollDice).not.toHaveBeenCalled();
+    expect(selected.getCurrentScene).not.toHaveBeenCalled();
+    const result = await system.diagnoseFeatureProblem('diagnostics');
+    expect(result.explanation).toContain('threehats provider does not support diagnostics');
+    expect(result.suggestions).not.toContain('FOUNDRY_REST_URL');
+  });
+
+  it('checks the implemented local bridge health route and reports its actual feature set', async () => {
+    const selected = provider('local-rest-api');
+    const report = await diagnostic(selected).performHealthCheck();
+    expect(report.authentication).toMatchObject({ method: 'api-key', status: 'valid' });
+    expect(report.features.diagnostics).toBe(true);
+    expect(report.features.diceRolling).toBe(true);
+    expect(selected.get).toHaveBeenCalledExactlyOnceWith('/api/diagnostics/health');
+    expect(selected.get).not.toHaveBeenCalledWith('/api/world');
+  });
+
+  it('does not equate HTTP reachability with a valid system-health response', async () => {
+    const selected = provider('local-rest-api');
+    selected.get.mockResolvedValue({
+      status: 200,
+      data: { success: true, data: {} as typeof health },
+    });
+    const system = diagnostic(selected);
+    const report = await system.performHealthCheck();
+    expect(report.restApiAvailable).toBe(true);
+    expect(report.features.diagnostics).toBe(false);
+    const result = await system.diagnoseFeatureProblem('diagnostics');
+    expect(result.explanation).toContain('system-health operation is unavailable');
+  });
+
+  it('does not claim username/password authentication for an external provider', async () => {
+    const selected = provider('external');
+    const report = await diagnostic(selected).performHealthCheck();
+    expect(report.authentication).toMatchObject({ method: 'provider', status: 'valid' });
+    expect(selected.get).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unexpected local fallback from the local REST dice port', async () => {
+    const selected = provider('local-rest-api');
+    selected.rollDice.mockResolvedValue({ total: 11, source: 'local' });
+    await expect(rollCheck(diagnostic(selected))).resolves.toBe(false);
+  });
+});

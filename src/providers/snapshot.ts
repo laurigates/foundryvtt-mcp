@@ -103,26 +103,3 @@ export function parseSnapshot(value: unknown): {
   // this bridges Zod's optional-property inference to exactOptionalPropertyTypes.
   return { snapshot: parsed.snapshot as WorldData, ready: parsed.ready, origin: parsed.origin };
 }
-
-/** Fixed binding owned by the provider. Only visible runtime documents are serialized. */
-export const SNAPSHOT_SCRIPT = `
-if (typeof game === 'undefined' || !game.ready) throw new Error('Foundry runtime is not ready');
-const docs = collection => Array.from(collection?.contents ?? []).map(document => document.toObject(false));
-return {
-  ready: game.ready === true,
-  origin: globalThis.location?.origin ?? '',
-  snapshot: {
-    userId: game.user?.id ?? '',
-    world: { id: game.world.id, title: game.world.title, description: game.world.description ?? '' },
-    system: { id: game.system.id, version: game.system.version },
-    release: { version: game.version },
-    modules: Array.from(game.modules.values()).map(m => ({ id:m.id, title:m.title, version:m.version, active:m.active })),
-    demoMode: false,
-    actors: docs(game.actors), items: docs(game.items), scenes: docs(game.scenes),
-    journal: docs(game.journal), messages: docs(game.messages), combats: docs(game.combats),
-    users: docs(game.users).map(({ password, ...user }) => user),
-    activeUsers: Array.from(game.users.values()).filter(user => user.active).map(user => user.id),
-    folders: docs(game.folders), macros: docs(game.macros), playlists: docs(game.playlists),
-    tables: docs(game.tables), cards: docs(game.cards), settings: [], packs: []
-  }
-};`;

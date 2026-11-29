@@ -22,7 +22,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-async function fixture(readOnly = false): Promise<string> {
+async function fixture(readOnly = false, schemaId?: string): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), 'foundry-integration-lifecycle-'));
   roots.push(root);
   const module = join(root, 'modules', 'fixture');
@@ -42,12 +42,16 @@ async function fixture(readOnly = false): Promise<string> {
         updatedAt: '2026-11-22',
         status: 'experimental',
         upstream: { repository: null, reference: null, updatedAt: null, verifiedAt: null },
-        compatibility: { foundryVersions: [], integrationVersions: [], tested: [] },
+        compatibility: { foundry: {}, upstream: {}, tested: [] },
         operations: [
           {
             id: 'invoke',
             description: 'Test operation',
-            inputSchema: { type: 'object', additionalProperties: false },
+            inputSchema: {
+              ...(schemaId === undefined ? {} : { $id: schemaId }),
+              type: 'object',
+              additionalProperties: false,
+            },
             outputSchema: { type: 'object', additionalProperties: true },
             binding: 'binding.js',
             probe: 'probe.js',
@@ -67,6 +71,81 @@ const environment = {
 };
 
 describe('integration lifecycle boundaries', () => {
+  it('reloads a package schema with the same resource identity after refresh', async () => {
+    const root = await fixture(true, 'https://fixture.invalid/operation-input');
+    const manager = new IntegrationManager({
+      targetId: 'schema-refresh',
+      packageRoot: root,
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
+      execute: async (operation) => (operation.endsWith('#probe') ? { ready: true } : { ok: true }),
+    });
+    try {
+      await manager.reconcile(environment);
+      await manager.reconcile(environment);
+      expect(manager.has('module_fixture_invoke')).toBe(true);
+      await expect(manager.call('module_fixture_invoke', {})).resolves.toEqual({ ok: true });
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it('does not publish or probe mutating operations on a read-only named transport', async () => {
+    const root = await fixture();
+    let dispatches = 0;
+    const manager = new IntegrationManager({
+      targetId: 'read-only-transport',
+      packageRoot: root,
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
+      writesEnabled: true,
+      execute: async () => {
+        dispatches += 1;
+        return { ready: true };
+      },
+    });
+    try {
+      await manager.reconcile(environment);
+      expect(manager.getTools()).toEqual([]);
+      expect(manager.list()[0]?.operations[0]?.reason).toContain('Socket.IO');
+      await expect(manager.call('module_fixture_invoke', {})).rejects.toMatchObject({
+        code: 'integration_unavailable',
+      });
+      expect(dispatches).toBe(0);
+    } finally {
+      await manager.close();
+    }
+  });
+
+  it.each([
+    Object.assign(new Error('Backend lost its result'), { code: 'custom_backend_failure' }),
+    'Backend threw a non-Error result',
+  ])('keeps an unconfirmed post-write failure uncertain: %s', async (failure) => {
+    const root = await fixture();
+    let dispatches = 0;
+    const manager = new IntegrationManager({
+      targetId: 'uncertain-provider-error',
+      packageRoot: root,
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
+      writesEnabled: true,
+      writeTransport: 'socketio',
+      execute: async (operation) => {
+        if (operation.endsWith('#probe')) {
+          return { ready: true };
+        }
+        dispatches += 1;
+        throw failure;
+      },
+    });
+    try {
+      await manager.reconcile(environment);
+      await expect(manager.call('module_fixture_invoke', {})).rejects.toMatchObject({
+        code: 'outcome_unknown',
+      });
+      expect(dispatches).toBe(1);
+    } finally {
+      await manager.close();
+    }
+  });
+
   it('does not register an operation whose activation probe completes after the session changed', async () => {
     const root = await fixture(true);
     const started = deferred<void>();
@@ -74,8 +153,9 @@ describe('integration lifecycle boundaries', () => {
     const manager = new IntegrationManager({
       targetId: 'stale-activation',
       packageRoot: root,
-      execute: async (script) => {
-        if (script.includes('PROBE')) {
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
+      execute: async (operation) => {
+        if (operation.endsWith('#probe')) {
           started.resolve();
           await release.promise;
         }
@@ -104,8 +184,9 @@ describe('integration lifecycle boundaries', () => {
     const manager = new IntegrationManager({
       targetId: 'context',
       packageRoot: root,
-      execute: async (script) => {
-        if (script.includes('PROBE')) {
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
+      execute: async (operation) => {
+        if (operation.endsWith('#probe')) {
           return { ready: true };
         }
         observed = captureOperationContext();
@@ -128,9 +209,11 @@ describe('integration lifecycle boundaries', () => {
     const manager = new IntegrationManager({
       targetId: 'write-uncertain',
       packageRoot: root,
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
       writesEnabled: true,
-      execute: async (script) => {
-        if (script.includes('PROBE')) {
+      writeTransport: 'socketio',
+      execute: async (operation) => {
+        if (operation.endsWith('#probe')) {
           return { ready: true };
         }
         executions += 1;
@@ -155,9 +238,11 @@ describe('integration lifecycle boundaries', () => {
     const manager = new IntegrationManager({
       targetId: 'expired-context',
       packageRoot: root,
+      packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
       writesEnabled: true,
-      execute: async (script) => {
-        if (script.includes('PROBE')) {
+      writeTransport: 'socketio',
+      execute: async (operation) => {
+        if (operation.endsWith('#probe')) {
           return { ready: true };
         }
         executions += 1;
@@ -183,9 +268,11 @@ describe('integration lifecycle boundaries', () => {
       const manager = new IntegrationManager({
         targetId: 'confirmed-no-write',
         packageRoot: root,
+        packages: [{ kind: 'module', id: 'fixture', path: 'modules/fixture' }],
         writesEnabled: true,
-        execute: async (script) => {
-          if (script.includes('PROBE')) {
+        writeTransport: 'socketio',
+        execute: async (operation) => {
+          if (operation.endsWith('#probe')) {
             return { ready: true };
           }
           executions += 1;

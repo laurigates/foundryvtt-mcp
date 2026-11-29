@@ -3,7 +3,12 @@ import { readdir, readFile, realpath } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { IntegrationError, type IntegrationKind } from './types.js';
+import {
+  IntegrationError,
+  type IntegrationKind,
+  isIntegrationVersion,
+  matchesVersionRange,
+} from './types.js';
 
 const Identifier = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
 const RelativeFile = z
@@ -14,8 +19,8 @@ const RelativeFile = z
     'Entrypoints and bindings must be relative paths within the integration directory',
   );
 /**
- * The host evaluates bindings and probes as JavaScript scripts, so the manifest
- * cannot point them at arbitrary package files.
+ * Bindings and probes are JavaScript reference/fixture resources. Runtime
+ * dispatch uses independently implemented names, never their source text.
  */
 const JavaScriptBinding = RelativeFile.refine(
   (value) => value.toLowerCase().endsWith('.js'),
@@ -33,6 +38,50 @@ const OperationSchema = z
     readOnly: z.boolean(),
   })
   .strict();
+
+const Version = z.string().refine(isIntegrationVersion, 'Expected a dotted numeric version');
+const VersionRangeSchema = z
+  .object({
+    minimum: Version.optional(),
+    verified: Version.nullable().optional(),
+    maximum: Version.optional(),
+  })
+  .strict()
+  .superRefine((range, ctx) => {
+    if (
+      range.minimum &&
+      range.maximum &&
+      !matchesVersionRange({ maximum: range.maximum }, range.minimum)
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['maximum'],
+        message: 'Maximum must not precede minimum',
+      });
+    }
+    if (range.verified && !matchesVersionRange(range, range.verified)) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['verified'],
+        message: 'Verified version must be inside the declared range',
+      });
+    }
+  });
+
+/** Each entry explicitly authorizes one package identity and its local location. */
+export const IntegrationPackageLocationSchema = z
+  .object({
+    kind: z.enum(['system', 'module']),
+    id: Identifier,
+    path: z
+      .string()
+      .min(1)
+      .refine((value) => !value.includes('\0'), 'Invalid package path'),
+    foundryGeneration: z.number().int().min(13).max(Number.MAX_SAFE_INTEGER).optional(),
+  })
+  .strict();
+
+export type IntegrationPackageLocation = z.infer<typeof IntegrationPackageLocationSchema>;
 
 export const IntegrationManifestSchema = z
   .object({
@@ -54,8 +103,8 @@ export const IntegrationManifestSchema = z
       .strict(),
     compatibility: z
       .object({
-        foundryVersions: z.array(z.string()),
-        integrationVersions: z.array(z.string()),
+        foundry: VersionRangeSchema,
+        upstream: VersionRangeSchema,
         systems: z.array(z.string()).optional(),
         tested: z.array(
           z
@@ -68,7 +117,22 @@ export const IntegrationManifestSchema = z
             .strict(),
         ),
       })
-      .strict(),
+      .strict()
+      .superRefine((compatibility, ctx) => {
+        for (const [axis, field] of [
+          ['foundry', 'foundry'],
+          ['upstream', 'integration'],
+        ] as const) {
+          const verified = compatibility[axis].verified;
+          if (verified && !compatibility.tested.some((entry) => entry[field] === verified)) {
+            ctx.addIssue({
+              code: 'custom',
+              path: [axis, 'verified'],
+              message: 'A verified version requires a recorded live test combination',
+            });
+          }
+        }
+      }),
     operations: z.array(OperationSchema).min(1),
   })
   .strict();
@@ -93,6 +157,8 @@ export interface IntegrationLoadFailure {
 }
 
 export interface IntegrationLoadOptions {
+  /** Omitted or empty means no packages are authorized for runtime loading. */
+  packages?: readonly IntegrationPackageLocation[];
   /** Runtime discovery can isolate bad packages; build/package checks remain strict by default. */
   onError?: (failure: IntegrationLoadFailure) => void;
 }
@@ -111,9 +177,8 @@ export function toolName(kind: IntegrationKind, id: string, operation: string): 
 }
 
 /**
- * Stable relay identity for a package operation. The generation keeps two
- * variants of the same package distinct, because a relay holds the bindings of
- * every installed generation. A probe is the same operation with its own suffix.
+ * Stable provider identity for a package operation. The generation distinguishes
+ * variants; a backend must implement this exact name and its probe suffix.
  */
 export function operationName(
   kind: IntegrationKind,
@@ -153,12 +218,12 @@ async function containedDirectory(root: string, directory: string): Promise<void
   }
 }
 
-export async function loadIntegrations(
+/** Explicit checkout inspection for packaging/tests. Runtime code uses loadIntegrations. */
+export async function discoverIntegrations(
   packageRoot = defaultPackageRoot(),
-  options: IntegrationLoadOptions = {},
+  options: Omit<IntegrationLoadOptions, 'packages'> = {},
 ): Promise<IntegrationPackage[]> {
-  const packages: IntegrationPackage[] = [];
-  const failures: IntegrationLoadFailure[] = [];
+  const locations: IntegrationPackageLocation[] = [];
   for (const [directory, kind] of [
     ['systems', 'system'],
     ['modules', 'module'],
@@ -178,111 +243,177 @@ export async function loadIntegrations(
       if (id.startsWith('.') || (!item.isDirectory() && !item.isSymbolicLink())) {
         continue;
       }
-      const identityRoot = resolve(family, id);
-      let variants: Array<{ root: string; foundryGeneration?: number }>;
+      locations.push({ kind, id, path: resolve(family, id) });
+    }
+  }
+  return loadIntegrations(packageRoot, { ...options, packages: locations });
+}
+
+/** Load only named local packages. No allowlist means no filesystem discovery. */
+export async function loadIntegrations(
+  packageRoot = defaultPackageRoot(),
+  options: IntegrationLoadOptions = {},
+): Promise<IntegrationPackage[]> {
+  const packages: IntegrationPackage[] = [];
+  const failures: IntegrationLoadFailure[] = [];
+  for (const location of options.packages ?? []) {
+    const { kind, id } = location;
+    const identityRoot = resolve(packageRoot, location.path);
+    let variants: Array<{ root: string; foundryGeneration?: number }>;
+    try {
+      IntegrationPackageLocationSchema.parse(location);
+      await containedDirectory(dirname(identityRoot), identityRoot);
+      const contents = await readdir(identityRoot, { withFileTypes: true });
+      const hasFlatManifest = contents.some((entry) => entry.name === 'manifest.json');
+      const generationFolders = contents
+        .filter(
+          (entry) => /^\d+$/.test(entry.name) && (entry.isDirectory() || entry.isSymbolicLink()),
+        )
+        .sort((a, b) => a.name.localeCompare(b.name));
+      if (hasFlatManifest && generationFolders.length > 0) {
+        throw new IntegrationError(
+          'ambiguous_layout',
+          `Integration ${kind}:${id} contains both a flat manifest and generation directories`,
+        );
+      }
+      if (location.foundryGeneration !== undefined && !hasFlatManifest) {
+        throw new IntegrationError(
+          'invalid_manifest',
+          `A generation-specific package location must contain its manifest: ${identityRoot}`,
+        );
+      }
+      const directGeneration =
+        location.foundryGeneration ??
+        (/^\d+$/.test(basename(identityRoot)) ? Number(basename(identityRoot)) : undefined);
+      // No numeric folders retains the original flat contract. A missing flat
+      // manifest remains an error rather than silently ignoring an empty package.
+      variants = generationFolders.length
+        ? generationFolders.map((entry) => ({
+            root: resolve(identityRoot, entry.name),
+            foundryGeneration: Number(entry.name),
+          }))
+        : [
+            {
+              root: identityRoot,
+              ...(directGeneration === undefined ? {} : { foundryGeneration: directGeneration }),
+            },
+          ];
+    } catch (error) {
+      failures.push({
+        kind,
+        id,
+        ...(location.foundryGeneration === undefined
+          ? {}
+          : { foundryGeneration: location.foundryGeneration }),
+        adapterVersion: 'unknown',
+        operations: [],
+        error:
+          error instanceof IntegrationError
+            ? error
+            : new IntegrationError(
+                'invalid_manifest',
+                `Cannot load ${kind}:${id} from ${location.path}: ${error instanceof Error ? error.message : String(error)}`,
+              ),
+      });
+      continue;
+    }
+    for (const { root, foundryGeneration } of variants) {
+      let manifest: IntegrationManifest | undefined;
+      const names: string[] = [];
       try {
-        Identifier.parse(id);
-        await containedDirectory(packageRoot, family);
-        await containedDirectory(family, identityRoot);
-        const contents = await readdir(identityRoot, { withFileTypes: true });
-        const hasFlatManifest = contents.some((entry) => entry.name === 'manifest.json');
-        const generationFolders = contents
-          .filter(
-            (entry) => /^\d+$/.test(entry.name) && (entry.isDirectory() || entry.isSymbolicLink()),
-          )
-          .sort((a, b) => a.name.localeCompare(b.name));
-        if (hasFlatManifest && generationFolders.length > 0) {
+        if (foundryGeneration !== undefined) {
+          if (
+            !Number.isSafeInteger(foundryGeneration) ||
+            foundryGeneration < 13 ||
+            (root !== identityRoot && root !== resolve(identityRoot, String(foundryGeneration)))
+          ) {
+            throw new IntegrationError(
+              'invalid_manifest',
+              `Invalid Foundry generation directory: ${root}`,
+            );
+          }
+          if (root !== identityRoot) {
+            await containedDirectory(identityRoot, root);
+          }
+        }
+        const data: unknown = JSON.parse(
+          await readFile(await containedFile(root, 'manifest.json'), 'utf8'),
+        );
+        manifest = IntegrationManifestSchema.parse(data);
+        if (
+          manifest.kind !== kind ||
+          manifest.id !== id ||
+          manifest.foundryGeneration !== foundryGeneration
+        ) {
           throw new IntegrationError(
-            'ambiguous_layout',
-            `Integration ${kind}:${id} contains both a flat manifest and generation directories`,
+            'invalid_manifest',
+            `Folder and manifest identity/generation differ: ${root}`,
           );
         }
-        // No numeric folders retains the original flat contract. A missing flat
-        // manifest remains an error rather than silently ignoring an empty package.
-        variants = generationFolders.length
-          ? generationFolders.map((entry) => ({
-              root: resolve(identityRoot, entry.name),
-              foundryGeneration: Number(entry.name),
-            }))
-          : [{ root: identityRoot }];
+        await containedFile(root, 'README.md');
+        const bindings = new Map<string, { script: string; probe: string }>();
+        for (const operation of manifest.operations) {
+          const name = toolName(kind, id, operation.id);
+          if (bindings.has(operation.id)) {
+            throw new IntegrationError('duplicate_tool', `Duplicate integration tool: ${name}`);
+          }
+          names.push(name);
+          bindings.set(operation.id, {
+            script: await readFile(await containedFile(root, operation.binding), 'utf8'),
+            probe: await readFile(await containedFile(root, operation.probe), 'utf8'),
+          });
+        }
+        packages.push({ root, manifest, bindings });
       } catch (error) {
         failures.push({
           kind,
           id,
-          adapterVersion: 'unknown',
-          operations: [],
+          ...(foundryGeneration === undefined ? {} : { foundryGeneration }),
+          adapterVersion: manifest?.adapterVersion ?? 'unknown',
+          operations: [...new Set(names)],
           error:
             error instanceof IntegrationError
               ? error
               : new IntegrationError(
                   'invalid_manifest',
-                  `Cannot load ${directory}/${id}: ${error instanceof Error ? error.message : String(error)}`,
+                  `Cannot load ${root}: ${error instanceof Error ? error.message : String(error)}`,
                 ),
         });
-        continue;
       }
-      for (const { root, foundryGeneration } of variants) {
-        let manifest: IntegrationManifest | undefined;
-        const names: string[] = [];
-        try {
-          if (foundryGeneration !== undefined) {
-            if (
-              !Number.isSafeInteger(foundryGeneration) ||
-              foundryGeneration < 13 ||
-              root !== resolve(identityRoot, String(foundryGeneration))
-            ) {
-              throw new IntegrationError(
-                'invalid_manifest',
-                `Invalid Foundry generation directory: ${root}`,
-              );
-            }
-            await containedDirectory(identityRoot, root);
-          }
-          const data: unknown = JSON.parse(
-            await readFile(await containedFile(root, 'manifest.json'), 'utf8'),
-          );
-          manifest = IntegrationManifestSchema.parse(data);
-          if (
-            manifest.kind !== kind ||
-            manifest.id !== id ||
-            manifest.foundryGeneration !== foundryGeneration
-          ) {
-            throw new IntegrationError(
-              'invalid_manifest',
-              `Folder and manifest identity/generation differ: ${root}`,
-            );
-          }
-          await containedFile(root, 'README.md');
-          const bindings = new Map<string, { script: string; probe: string }>();
-          for (const operation of manifest.operations) {
-            const name = toolName(kind, id, operation.id);
-            if (bindings.has(operation.id)) {
-              throw new IntegrationError('duplicate_tool', `Duplicate integration tool: ${name}`);
-            }
-            names.push(name);
-            bindings.set(operation.id, {
-              script: await readFile(await containedFile(root, operation.binding), 'utf8'),
-              probe: await readFile(await containedFile(root, operation.probe), 'utf8'),
-            });
-          }
-          packages.push({ root, manifest, bindings });
-        } catch (error) {
-          failures.push({
-            kind,
-            id,
-            ...(foundryGeneration === undefined ? {} : { foundryGeneration }),
-            adapterVersion: manifest?.adapterVersion ?? 'unknown',
-            operations: [...new Set(names)],
-            error:
-              error instanceof IntegrationError
-                ? error
-                : new IntegrationError(
-                    'invalid_manifest',
-                    `Cannot load ${root}: ${error instanceof Error ? error.message : String(error)}`,
-                  ),
-          });
-        }
-      }
+    }
+  }
+
+  // Two locations must not compete for the same package identity, even when
+  // they declare disjoint operation names. Otherwise selection would pick one
+  // arbitrarily according to configuration order.
+  const ambiguousPackages = new Set<IntegrationPackage>();
+  for (const entry of packages) {
+    const overlaps = packages.some(
+      (other) =>
+        other !== entry &&
+        other.manifest.kind === entry.manifest.kind &&
+        other.manifest.id === entry.manifest.id &&
+        (other.manifest.foundryGeneration === undefined ||
+          entry.manifest.foundryGeneration === undefined ||
+          other.manifest.foundryGeneration === entry.manifest.foundryGeneration),
+    );
+    if (overlaps) {
+      ambiguousPackages.add(entry);
+      failures.push({
+        kind: entry.manifest.kind,
+        id: entry.manifest.id,
+        ...(entry.manifest.foundryGeneration === undefined
+          ? {}
+          : { foundryGeneration: entry.manifest.foundryGeneration }),
+        adapterVersion: entry.manifest.adapterVersion,
+        operations: entry.manifest.operations.map((operation) =>
+          toolName(entry.manifest.kind, entry.manifest.id, operation.id),
+        ),
+        error: new IntegrationError(
+          'duplicate_package',
+          `Several locations declare overlapping variants of ${entry.manifest.kind}:${entry.manifest.id}`,
+        ),
+      });
     }
   }
 
@@ -291,6 +422,9 @@ export async function loadIntegrations(
   // withheld; neither directory order nor a preferred layout chooses a winner.
   const owners = new Map<string, IntegrationPackage[]>();
   for (const entry of packages) {
+    if (ambiguousPackages.has(entry)) {
+      continue;
+    }
     for (const operation of entry.manifest.operations) {
       const name = toolName(entry.manifest.kind, entry.manifest.id, operation.id);
       const existing = owners.get(name) ?? [];
@@ -339,5 +473,5 @@ export async function loadIntegrations(
     }
     options.onError(failure);
   }
-  return packages.filter((entry) => !conflicts.has(entry));
+  return packages.filter((entry) => !ambiguousPackages.has(entry) && !conflicts.has(entry));
 }

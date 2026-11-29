@@ -366,6 +366,58 @@ describe('handleGetHealthStatus', () => {
     expect(text).not.toContain('**REST bridge:**');
   });
 
+  it.each([
+    ['local-rest-api', 'Local REST API'],
+    ['threehats', 'ThreeHats HTTP API'],
+    ['rest-api', 'REST API relay'],
+    ['external', 'External provider'],
+  ])(
+    'reports the observed %s HTTP connection without calling it deprecated',
+    async (kind, label) => {
+      const provider = worldClient(true, false, {
+        mode: 'rest',
+        socket: { used: false, connected: false },
+        rest: { configured: true, reachable: true, baseUrl: 'http://selected-provider.test' },
+      });
+      Object.defineProperty(provider, 'kind', { value: kind });
+      const text = getText(await handleGetHealthStatus({}, provider, healthClient(makeHealth())));
+      expect(text).toContain(`**Provider:** ${label}`);
+      expect(text).toContain('**Transport:** HTTP API');
+      expect(text).toContain('Reachable (http://selected-provider.test)');
+      expect(text).not.toContain('deprecated');
+      expect(text).not.toContain('Not checked yet');
+    },
+  );
+
+  it('does not query diagnostics on a provider without that port', async () => {
+    const provider = worldClient(true);
+    Object.defineProperties(provider, {
+      kind: { value: 'threehats' },
+      capabilities: { value: new Set(['core.read']) },
+    });
+    const diagnostics = healthClient(makeHealth());
+    const text = getText(await handleGetHealthStatus({}, provider, diagnostics));
+    expect(diagnostics.getSystemHealth).not.toHaveBeenCalled();
+    expect(provider.getWorldInfo).toHaveBeenCalledOnce();
+    expect(text).toContain('**Title:** Test World');
+    expect(text).not.toContain('**Status:** healthy');
+  });
+
+  it('honors operation narrowing even when a provider advertises broad diagnostics capability', async () => {
+    const provider = worldClient(true);
+    Object.defineProperties(provider, {
+      kind: { value: 'external' },
+      capabilities: { value: new Set(['core.read', 'diagnostics.read']) },
+      supportsTool: { value: () => false },
+    });
+    const diagnostics = healthClient(makeHealth());
+    const text = getText(await handleGetHealthStatus({}, provider, diagnostics));
+    expect(diagnostics.getSystemHealth).not.toHaveBeenCalled();
+    expect(provider.getWorldInfo).not.toHaveBeenCalled();
+    expect(text).toContain('**Provider:** External provider');
+    expect(text).toContain('Not available');
+  });
+
   it('keeps health output available for providers without a legacy connection report', async () => {
     const provider = worldClient(true);
     Reflect.deleteProperty(provider, 'getConnectionReport');

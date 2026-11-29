@@ -14,8 +14,8 @@ export const metadata = Object.freeze({
     "verifiedAt": null
   },
   "compatibility": {
-    "foundryVersions": ["13"],
-    "integrationVersions": [],
+    "foundry": {"minimum": "13", "verified": null, "maximum": "13"},
+    "upstream": {"minimum": "5.3.3", "verified": null},
     "tested": []
   },
   "foundryGeneration": 13

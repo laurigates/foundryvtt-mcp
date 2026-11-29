@@ -179,20 +179,27 @@ export interface FoundryEnvironment {
   /** When composition uses different authenticated clients, both identities are reported. */
   coreUserId?: string;
 }
-export type ProviderKind = 'socketio' | 'legacy-rest' | 'rest-api' | 'composite';
+export type ProviderKind =
+  | 'socketio'
+  | 'legacy-rest'
+  | 'local-rest-api'
+  | 'threehats'
+  | 'rest-api'
+  | 'external'
+  | 'composite';
 export interface FoundryProvider extends FoundryCore {
   readonly kind: ProviderKind;
   readonly capabilities: ReadonlySet<string>;
   inspect(): Promise<FoundryEnvironment>;
-  /**
-   * Execute a repository-owned binding. This is never exposed as a free-form MCP tool.
-   * `operation` is the stable package-owned identifier that a named-operation relay
-   * resolves; `script` is sent only to `execute-js` relays.
-   */
+  /** Optional narrowing of the shared core-tool capability matrix. */
+  supportsTool?(name: string): boolean;
+  /** Whether this provider implements one exact named operation. No source is accepted. */
+  supportsOperation?(operation: string): boolean;
+  /** Invoke a named, independently implemented operation; arguments are JSON data. */
   execute(
-    script: string,
+    operation: string,
     args: Record<string, unknown>,
-    options: { readOnly: boolean; operation?: string },
+    options: { readOnly: boolean },
   ): Promise<unknown>;
   /** Changes whenever a connection is replaced or its transport disconnects/reconnects. */
   getGeneration(): number;
@@ -206,31 +213,62 @@ export interface LegacyRestProviderConfig extends FoundryClientConfig {
   kind: 'legacy-rest';
   apiKey: string;
 }
-/** How a paired relay executes package-owned work. */
-export type RestRuntimeMode = 'named' | 'execute-js';
-export interface RestApiProviderConfig {
-  kind: 'rest-api';
-  relayUrl: string;
+export interface LocalRestApiProviderConfig {
+  kind: 'local-rest-api';
+  baseUrl: string;
   apiKey: string;
-  clientId: string;
-  /** Defaults to `named`: the relay receives operation names, never script source. */
-  runtimeMode?: RestRuntimeMode;
-  /** Named-operation endpoint on the relay; only valid with `runtimeMode: 'named'`. */
-  runtimePath?: string;
-  /** Historical `/execute-js` endpoint; only valid with `runtimeMode: 'execute-js'`. */
-  executeJsPath?: string;
   timeout?: number;
-  writeEnabled?: boolean;
   expectedWorldId?: string;
   expectedOrigin?: string;
 }
+/** An explicitly implemented named endpoint, not a claim about an upstream relay. */
+export interface RestApiProviderConfig {
+  kind: 'rest-api';
+  contract: 'foundry-mcp-named-v1';
+  relayUrl: string;
+  apiKey: string;
+  clientId: string;
+  /** Required: no upstream is assumed to expose a generic named dispatcher. */
+  runtimePath: string;
+  /** Exact read operations implemented by that endpoint, including probes. */
+  operations?: string[];
+  timeout?: number;
+  expectedWorldId?: string;
+  expectedOrigin?: string;
+}
+export interface ThreeHatsProviderConfig {
+  kind: 'threehats';
+  relayUrl: string;
+  apiKey: string;
+  clientId: string;
+  timeout?: number;
+  expectedWorldId?: string;
+  expectedOrigin?: string;
+}
+/** Trusted, explicitly installed Node provider. Remote module URLs are not supported. */
+export interface ExternalProviderConfig {
+  kind: 'external';
+  id: string;
+  modulePath: string;
+  options?: Record<string, unknown>;
+  expectedWorldId?: string;
+  expectedOrigin?: string;
+}
+export type ExecutionProviderConfig =
+  | LocalRestApiProviderConfig
+  | RestApiProviderConfig
+  | ThreeHatsProviderConfig
+  | ExternalProviderConfig;
 export interface CompositeProviderConfig {
   kind: 'composite';
   core: SocketIOProviderConfig;
-  execution: RestApiProviderConfig;
+  execution: ExecutionProviderConfig;
 }
 export type ProviderConfig =
   | SocketIOProviderConfig
   | LegacyRestProviderConfig
+  | LocalRestApiProviderConfig
   | RestApiProviderConfig
+  | ThreeHatsProviderConfig
+  | ExternalProviderConfig
   | CompositeProviderConfig;

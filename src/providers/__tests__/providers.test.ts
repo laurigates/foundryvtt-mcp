@@ -30,6 +30,11 @@ const snapshot = () => ({
   demoMode: false,
 });
 const envelope = () => ({ snapshot: snapshot(), origin: 'https://foundry.example', ready: true });
+const successful = <T>(result: T) => ({
+  success: true,
+  result,
+  identity: { worldId: 'world-a', origin: 'https://foundry.example' },
+});
 const servers: Server[] = [];
 async function relay(
   handler: (
@@ -73,307 +78,192 @@ afterEach(async () => {
   );
 });
 
-describe('Provider execution boundary', () => {
-  it('hydrates a session-owned snapshot and preserves the original integration ID', async () => {
-    const endpoint = await relay((_body, respond) =>
-      respond({ success: true, result: envelope() }),
-    );
-    const provider = new RestApiProvider({
+describe('Named-only provider boundary', () => {
+  const named = (endpoint: { url: string }, extra: Record<string, unknown> = {}) =>
+    new RestApiProvider({
       kind: 'rest-api',
-      runtimeMode: 'execute-js',
+      contract: 'foundry-mcp-named-v1',
+      runtimePath: '/named',
       relayUrl: endpoint.url,
       clientId: 'paired-a',
       apiKey: 'test-key',
+      operations: ['module.item-piles.13.get_items', 'module.item-piles.13.get_items#probe'],
+      ...extra,
     });
+
+  it('hydrates a declared snapshot and sends operation names with data only', async () => {
+    const endpoint = await relay((body, respond) =>
+      respond(successful(body.operation === 'core.snapshot' ? envelope() : body.args)),
+    );
+    const provider = named(endpoint);
     await provider.connect();
     expect((await provider.inspect()).modules[0]?.id).toBe('item-piles');
     expect(provider.hasWorldData()).toBe(true);
-    expect(endpoint.requests[0]?.clientId).toBe('paired-a');
+    const value = "'); throw new Error('injected'); //";
+    await expect(
+      provider.execute('module.item-piles.13.get_items', { value }, { readOnly: true }),
+    ).resolves.toEqual({ value });
+    expect(endpoint.requests).toEqual([
+      { clientId: 'paired-a', operation: 'core.snapshot', args: {}, write: false },
+      {
+        clientId: 'paired-a',
+        operation: 'module.item-piles.13.get_items',
+        args: { value },
+        write: false,
+      },
+    ]);
+    expect(provider.capabilities.has('core.write')).toBe(false);
     await provider.disconnect();
     expect(provider.getWorldData()).toBeNull();
   });
 
-  it('rejects a different world before exposing a connected session', async () => {
-    const endpoint = await relay((_body, respond) =>
-      respond({ success: true, result: envelope() }),
-    );
-    const provider = new RestApiProvider({
-      kind: 'rest-api',
-      runtimeMode: 'execute-js',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-      expectedWorldId: 'other-world',
-    });
+  it('rejects an unexpected world before exposing a connected session', async () => {
+    const endpoint = await relay((_body, respond) => respond(successful(envelope())));
+    const provider = named(endpoint, { expectedWorldId: 'wrong-world' });
     await expect(provider.connect()).rejects.toMatchObject({ code: 'identity_mismatch' });
     expect(provider.isConnected()).toBe(false);
     expect(provider.getWorldData()).toBeNull();
   });
 
-  it('serializes caller values as data in a fixed binding', async () => {
-    const endpoint = await relay((_body, respond) =>
-      respond({ success: true, result: envelope() }),
-    );
-    const provider = new RestApiProvider({
-      kind: 'rest-api',
-      runtimeMode: 'execute-js',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-    });
+  it('rejects every REST write and unregistered operation before dispatch', async () => {
+    const endpoint = await relay((_body, respond) => respond(successful(envelope())));
+    const provider = named(endpoint);
     await provider.connect();
-    const value = "'); throw new Error('injected'); //";
-    await provider.execute('return args.value;', { value }, { readOnly: true });
-    const request = endpoint.requests.at(-1);
-    expect(request?.script).toContain(`const args = ${JSON.stringify({ value })};`);
-    expect(request?.script).toContain('return args.value;');
-  });
-
-  it('keeps writes disabled without dispatching a request', async () => {
-    const endpoint = await relay((_body, respond) =>
-      respond({ success: true, result: envelope() }),
-    );
-    const provider = new RestApiProvider({
-      kind: 'rest-api',
-      runtimeMode: 'execute-js',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-    });
-    await provider.connect();
-    await expect(provider.execute('return 1;', {}, { readOnly: false })).rejects.toMatchObject({
-      code: 'writes_disabled',
-    });
+    for (const operation of [
+      'core.modify_document',
+      'return game.actors.contents;',
+      'unknown.operation',
+    ]) {
+      await expect(provider.execute(operation, {}, { readOnly: true })).rejects.toMatchObject({
+        code: 'unsupported_operation',
+      });
+    }
+    await expect(
+      provider.execute('module.item-piles.13.get_items', {}, { readOnly: false }),
+    ).rejects.toMatchObject({ code: 'unsupported_operation' });
+    await expect(
+      provider.deleteActorItem('abcdefghijklmnop', 'ponmlkjihgfedcba'),
+    ).rejects.toMatchObject({ code: 'unsupported_operation' });
     expect(endpoint.requests).toHaveLength(1);
   });
 
-  it('reports an ambiguous write timeout and never repeats the request', async () => {
+  it('requires an explicitly implemented contract and rejects old script configuration', () => {
+    expect(() => named({ url: 'http://relay.test' }, { contract: undefined })).toThrow(/explicit/);
+    expect(() => named({ url: 'http://relay.test' }, { runtimeMode: 'execute-js' })).toThrow(
+      /Script execution/,
+    );
+    expect(() => named({ url: 'http://relay.test' }, { executeJsPath: '/execute-js' })).toThrow(
+      /Script execution/,
+    );
+    expect(() => named({ url: 'http://relay.test' }, { runtimePath: '//other.test/path' })).toThrow(
+      /explicit absolute path/,
+    );
+    expect(() =>
+      named({ url: 'http://relay.test' }, { operations: ['core.modify_document'] }),
+    ).toThrow(/writes use Socket.IO/);
+    expect(() => named({ url: 'https://user:password@relay.test' })).toThrow(/credentials/);
+    expect(named({ url: 'https://relay.test' }).supportsTool('roll_dice')).toBe(false);
+    expect(
+      named({ url: 'https://relay.test' }, { operations: ['core.roll_dice'] }).supportsTool(
+        'roll_dice',
+      ),
+    ).toBe(true);
+  });
+
+  it('validates the result envelope and keeps confirmed rejections distinct from transport loss', async () => {
     let count = 0;
-    const endpoint = await relay((_body, respond) => {
-      if (++count === 1) {
-        respond({ success: true, result: envelope() });
-      }
-    });
-    const provider = new RestApiProvider({
-      kind: 'rest-api',
-      runtimeMode: 'execute-js',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-      writeEnabled: true,
-      timeout: 30,
-    });
+    const endpoint = await relay((_body, respond) =>
+      respond(++count === 1 ? successful(envelope()) : { success: false, error: 'Denied' }),
+    );
+    const provider = named(endpoint);
     await provider.connect();
-    await expect(provider.execute('return 1;', {}, { readOnly: false })).rejects.toMatchObject({
-      code: 'outcome_unknown',
-    });
+    await expect(
+      provider.execute('module.item-piles.13.get_items', {}, { readOnly: true }),
+    ).rejects.toMatchObject({ code: 'execution_rejected' });
+    expect(provider.isConnected()).toBe(true);
     expect(endpoint.requests).toHaveLength(2);
   });
 
-  it('surfaces a failed execution envelope instead of treating HTTP 200 as success', async () => {
-    let count = 0;
-    const endpoint = await relay((_body, respond) => {
-      respond(
-        ++count === 1
-          ? { success: true, result: envelope() }
-          : { success: false, error: 'Permission denied' },
-      );
-    });
-    const provider = new RestApiProvider({
-      kind: 'rest-api',
-      runtimeMode: 'execute-js',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-    });
-    await provider.connect();
-    const generation = provider.getGeneration();
-    await expect(provider.execute('return 1;', {}, { readOnly: true })).rejects.toMatchObject({
-      code: 'execution_rejected',
-    });
-    expect(provider.isConnected()).toBe(true);
-    expect(provider.isWorldDataStale()).toBe(false);
-    expect(provider.getGeneration()).toBe(generation);
-  });
-
-  it('latches a confirmed identity change offline and cancels pending runtime work', async () => {
-    let count = 0;
-    let signalPending = () => {};
-    const received = new Promise<void>((resolve) => {
-      signalPending = resolve;
-    });
-    const endpoint = await relay((_body, respond) => {
-      if (++count === 2) {
-        signalPending();
-        return;
+  it('never retries a timed-out HTTP operation', async () => {
+    const endpoint = await relay((body, respond) => {
+      if (body.operation === 'core.snapshot') {
+        respond(successful(envelope()));
       }
-      respond({
-        success: true,
-        result: count === 3 ? { __foundryMcpError: 'identity_mismatch' } : envelope(),
-      });
     });
-    const provider = new RestApiProvider({
-      kind: 'rest-api',
-      runtimeMode: 'execute-js',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-    });
+    const provider = named(endpoint, { timeout: 30 });
     await provider.connect();
-    const generation = provider.getGeneration();
-    const request = provider.execute('return 1;', {}, { readOnly: true });
-    const cancelled = expect(request).rejects.toMatchObject({ code: 'target_offline' });
-    await received;
-    expect(provider.isWorldDataStale()).toBe(false);
-    await expect(provider.execute('return 1;', {}, { readOnly: true })).rejects.toMatchObject({
-      code: 'identity_mismatch',
-    });
-    await cancelled;
+    await expect(
+      provider.execute('module.item-piles.13.get_items', {}, { readOnly: true }),
+    ).rejects.toMatchObject({ code: 'target_offline' });
+    expect(endpoint.requests).toHaveLength(2);
     expect(provider.isConnected()).toBe(false);
-    expect(provider.isWorldDataStale()).toBe(true);
-    expect(provider.getGeneration()).toBe(generation + 1);
-    await expect(provider.inspect()).rejects.toMatchObject({ code: 'target_offline' });
-    await expect(provider.refreshWorldData()).rejects.toMatchObject({ code: 'target_offline' });
-    await expect(provider.execute('return 1;', {}, { readOnly: true })).rejects.toMatchObject({
-      code: 'target_offline',
-    });
-    expect(endpoint.requests).toHaveLength(3);
-    await provider.connect();
-    expect(provider.isConnected()).toBe(true);
-    expect(provider.isWorldDataStale()).toBe(false);
-    expect((await provider.inspect()).ready).toBe(true);
-    expect(endpoint.requests).toHaveLength(4);
-    await provider.disconnect();
   });
 
-  it('does not infer identity changes from unrelated result properties', async () => {
-    let count = 0;
-    const result = { __foundryMcpError: 'unrelated_error' };
-    const endpoint = await relay((_body, respond) => {
-      respond({ success: true, result: ++count === 1 ? envelope() : result });
-    });
-    const provider = new RestApiProvider({
-      kind: 'rest-api',
-      runtimeMode: 'execute-js',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-    });
+  it('invalidates identity when an answer belongs to another world', async () => {
+    const endpoint = await relay((body, respond) =>
+      respond(
+        body.operation === 'core.snapshot'
+          ? successful(envelope())
+          : {
+              success: true,
+              result: [],
+              identity: { worldId: 'world-b', origin: 'https://foundry.example' },
+            },
+      ),
+    );
+    const provider = named(endpoint);
     await provider.connect();
     const generation = provider.getGeneration();
-    await expect(provider.execute('return args;', {}, { readOnly: true })).resolves.toEqual(result);
-    expect(provider.isConnected()).toBe(true);
-    expect(provider.isWorldDataStale()).toBe(false);
-    expect(provider.getGeneration()).toBe(generation);
-    await provider.disconnect();
+    await expect(
+      provider.execute('module.item-piles.13.get_items', {}, { readOnly: true }),
+    ).rejects.toMatchObject({ code: 'identity_mismatch' });
+    expect(provider.getGeneration()).toBe(generation + 1);
+    expect(provider.isConnected()).toBe(false);
+    await expect(provider.inspect()).rejects.toMatchObject({ code: 'target_offline' });
   });
 
-  it('invalidates the relay snapshot before a write whose runtime reports failure', async () => {
-    let count = 0;
-    const endpoint = await relay((_body, respond) => {
+  it('withholds successful results that omit their world identity', async () => {
+    const endpoint = await relay((body, respond) =>
       respond(
-        ++count === 2
-          ? { success: false, error: 'The script failed after updating a document' }
-          : { success: true, result: envelope() },
-      );
-    });
-    const provider = new RestApiProvider({
-      kind: 'rest-api',
-      runtimeMode: 'execute-js',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-      writeEnabled: true,
-    });
+        body.operation === 'core.snapshot'
+          ? successful(envelope())
+          : { success: true, result: ['unbound-world-data'] },
+      ),
+    );
+    const provider = named(endpoint);
     await provider.connect();
-    expect(provider.isWorldDataStale()).toBe(false);
-    const write = provider.execute('return 1;', {}, { readOnly: false });
-    expect(provider.isWorldDataStale()).toBe(true);
-    await expect(write).rejects.toMatchObject({ code: 'outcome_unknown' });
-    expect(provider.isConnected()).toBe(true);
-    expect(provider.isWorldDataStale()).toBe(true);
-    expect(endpoint.requests).toHaveLength(2);
-    await provider.refreshWorldData();
-    expect(provider.isWorldDataStale()).toBe(false);
+    const generation = provider.getGeneration();
+    await expect(
+      provider.execute('module.item-piles.13.get_items', {}, { readOnly: true }),
+    ).rejects.toMatchObject({ code: 'invalid_response' });
+    expect(provider.isConnected()).toBe(false);
+    expect(provider.getGeneration()).toBeGreaterThan(generation);
   });
 
-  it('invalidates again when a write finishes after a concurrent snapshot refresh', async () => {
-    let count = 0;
-    let signalWrite = () => {};
-    const received = new Promise<void>((resolve) => {
-      signalWrite = resolve;
-    });
-    const pending: { respond?: (body: unknown) => void } = {};
-    const endpoint = await relay((_body, respond) => {
-      if (++count === 2) {
-        pending.respond = respond;
-        signalWrite();
-        return;
+  it.each(['omitted', 'world', 'origin'])(
+    'rejects a snapshot with %s identity evidence before caching it',
+    async (problem) => {
+      const body = successful(envelope());
+      if (problem === 'world') {
+        body.result.snapshot.world.id = 'world-b';
+      } else if (problem === 'origin') {
+        body.result.origin = 'https://different.example';
       }
-      respond({ success: true, result: envelope() });
-    });
-    const provider = new RestApiProvider({
-      kind: 'rest-api',
-      runtimeMode: 'execute-js',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-      writeEnabled: true,
-    });
-    await provider.connect();
-    const write = provider.execute('return 1;', {}, { readOnly: false });
-    await received;
-    expect(provider.isWorldDataStale()).toBe(true);
-    await provider.refreshWorldData();
-    expect(provider.isWorldDataStale()).toBe(false);
-    if (!pending.respond) {
-      throw new Error('The write request was not received');
-    }
-    pending.respond({ success: true, result: 1 });
-    await expect(write).resolves.toBe(1);
-    expect(provider.isWorldDataStale()).toBe(true);
-    expect(endpoint.requests).toHaveLength(3);
-    await provider.disconnect();
-  });
-
-  it('does not invalidate a replacement session when an old write completes', async () => {
-    let count = 0;
-    let signalWrite = () => {};
-    const received = new Promise<void>((resolve) => {
-      signalWrite = resolve;
-    });
-    const pending: { respond?: (body: unknown) => void } = {};
-    const endpoint = await relay((_body, respond) => {
-      if (++count === 2) {
-        pending.respond = respond;
-        signalWrite();
-        return;
-      }
-      respond({ success: true, result: envelope() });
-    });
-    const provider = new RestApiProvider({
-      kind: 'rest-api',
-      runtimeMode: 'execute-js',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-      writeEnabled: true,
-    });
-    await provider.connect();
-    const write = provider.execute('return 1;', {}, { readOnly: false });
-    const rejected = expect(write).rejects.toMatchObject({ code: 'outcome_unknown' });
-    await received;
-    await provider.connect();
-    expect(provider.isWorldDataStale()).toBe(false);
-    if (!pending.respond) {
-      throw new Error('The write request was not received');
-    }
-    pending.respond({ success: true, result: 1 });
-    await rejected;
-    expect(provider.isConnected()).toBe(true);
-    expect(provider.isWorldDataStale()).toBe(false);
-    await provider.disconnect();
-  });
+      const endpoint = await relay((_request, respond) => {
+        const reply: Record<string, unknown> = { ...body };
+        if (problem === 'omitted') {
+          delete reply.identity;
+        }
+        respond(reply);
+      });
+      const provider = named(endpoint);
+      await expect(provider.connect()).rejects.toMatchObject({
+        code: problem === 'omitted' ? 'invalid_response' : 'identity_mismatch',
+      });
+      expect(provider.isConnected()).toBe(false);
+      expect(provider.hasWorldData()).toBe(false);
+    },
+  );
 
   it('does not infer runtime execution capability from a Socket.IO connection', async () => {
     const provider = new SocketIOProvider({ kind: 'socketio', baseUrl: 'http://localhost:30000' });
@@ -395,9 +285,7 @@ describe('Provider execution boundary', () => {
   });
 
   it('rejects composition of clients from different worlds', async () => {
-    const endpoint = await relay((_body, respond) =>
-      respond({ success: true, result: envelope() }),
-    );
+    const endpoint = await relay((_body, respond) => respond(successful(envelope())));
     vi.spyOn(SocketIOProvider.prototype, 'connect').mockResolvedValue();
     vi.spyOn(SocketIOProvider.prototype, 'disconnect').mockResolvedValue();
     vi.spyOn(SocketIOProvider.prototype, 'inspect').mockResolvedValue({
@@ -413,7 +301,8 @@ describe('Provider execution boundary', () => {
       core: { kind: 'socketio', baseUrl: 'https://foundry.example' },
       execution: {
         kind: 'rest-api',
-        runtimeMode: 'execute-js',
+        contract: 'foundry-mcp-named-v1',
+        runtimePath: '/named',
         relayUrl: endpoint.url,
         apiKey: 'test-key',
         clientId: 'paired-a',
@@ -455,7 +344,8 @@ describe('Provider execution boundary', () => {
         core: { kind: 'socketio', baseUrl: 'https://foundry.example' },
         execution: {
           kind: 'rest-api',
-          runtimeMode: 'execute-js',
+          contract: 'foundry-mcp-named-v1',
+          runtimePath: '/named',
           relayUrl: 'http://localhost:30001',
           apiKey: 'test-key',
           clientId: 'paired-a',
@@ -536,7 +426,8 @@ describe('Provider execution boundary', () => {
       core: { kind: 'socketio', baseUrl: 'https://foundry.example' },
       execution: {
         kind: 'rest-api',
-        runtimeMode: 'execute-js',
+        contract: 'foundry-mcp-named-v1',
+        runtimePath: '/named',
         relayUrl: 'http://localhost:30001',
         apiKey: 'test-key',
         clientId: 'paired-a',
@@ -550,14 +441,42 @@ describe('Provider execution boundary', () => {
     expect(provider.isWorldDataStale()).toBe(true);
   });
 
-  it('keeps system interpretations out of an unknown system', () => {
+  it('cannot cancel a native epoch change with a runtime epoch reset', () => {
+    let coreGeneration = 4;
+    let runtimeGeneration = 9;
+    vi.spyOn(SocketIOProvider.prototype, 'getGeneration').mockImplementation(() => coreGeneration);
+    vi.spyOn(RestApiProvider.prototype, 'getGeneration').mockImplementation(
+      () => runtimeGeneration,
+    );
+    const provider = new CompositeProvider({
+      kind: 'composite',
+      core: { kind: 'socketio', baseUrl: 'https://foundry.example' },
+      execution: {
+        kind: 'rest-api',
+        contract: 'foundry-mcp-named-v1',
+        runtimePath: '/named',
+        relayUrl: 'https://relay.example',
+        apiKey: 'test-key',
+        clientId: 'paired-a',
+      },
+    });
+    const initial = provider.getGeneration();
+    coreGeneration++;
+    runtimeGeneration--;
+    expect(provider.getGeneration()).toBe(initial + 1);
+    expect(provider.getGeneration()).toBe(initial + 1);
+    runtimeGeneration = 0;
+    expect(provider.getGeneration()).toBe(initial + 2);
+  });
+
+  it('keeps raw HP without inventing rules for an unknown system', () => {
     const actor = {
       _id: 'actor',
       name: 'Hero',
       type: 'character',
       system: { attributes: { hp: { value: 10, max: 20 } } },
     };
-    expect(projectActor(actor, 'unknown-system').hp).toBeUndefined();
+    expect(projectActor(actor, 'unknown-system').hp).toEqual({ value: 10, max: 20 });
     expect(projectActor(actor, 'unknown-system').data).toEqual(actor.system);
     expect(projectActor(actor, 'dnd5e', '14.370').hp).toEqual({ value: 10, max: 20 });
     expect(() =>
@@ -598,7 +517,7 @@ describe('Provider execution boundary', () => {
     }
     for (const version of ['12.331', '15.400', 'unknown', undefined]) {
       const projected = projectActor(actor, 'dnd5e', version);
-      expect(projected.hp).toBeUndefined();
+      expect(projected.hp).toEqual({ value: 10, max: 20 });
       expect(projected.data).toEqual(actor.system);
       expect(projectItem(item, 'dnd5e', version).rarity).toBeUndefined();
       expect(() =>
@@ -642,120 +561,15 @@ describe('Provider execution boundary', () => {
         _id: 'aaaaaaaaaaaaaaaa',
         name: 'Hero',
         type: 'character',
-        system: { attributes: { hp: { value: 10, max: 20 } } },
+        system: { attributes: { hp: { value: 10, max: 20 } }, abilities: { str: { value: 18 } } },
       };
       Reflect.set(provider, 'worldData', { ...snapshot(), release, actors: [actor] });
       vi.spyOn(provider, 'isConnected').mockReturnValue(true);
       expect((await provider.getWorldInfo()).coreVersion).toBe(expected);
       expect((await provider.inspect()).foundryVersion).toBe(expected);
       const result = await provider.getActor(actor._id);
-      expect(result.hp).toEqual(projected ? { value: 10, max: 20 } : undefined);
+      expect(result.hp).toEqual({ value: 10, max: 20 });
+      expect(result.abilities?.str?.mod).toBe(projected ? 4 : undefined);
     },
   );
-});
-
-describe('Named relay operations', () => {
-  const named = (endpoint: { url: string }, extra: Record<string, unknown> = {}) =>
-    new RestApiProvider({
-      kind: 'rest-api',
-      relayUrl: endpoint.url,
-      clientId: 'paired-a',
-      apiKey: 'test-key',
-      ...extra,
-    });
-
-  it('sends an operation identifier and never script source', async () => {
-    const endpoint = await relay((body, respond) => {
-      if (body.operation === 'core.snapshot') {
-        respond({ success: true, result: envelope() });
-        return;
-      }
-      respond({ success: true, result: body.args ?? null });
-    });
-    const provider = named(endpoint);
-    await provider.connect();
-    const result = await provider.execute(
-      'const ignored = true;',
-      { pile: 'Pile.1' },
-      {
-        readOnly: true,
-        operation: 'module.item-piles.13.get_pile',
-      },
-    );
-    expect(result).toEqual({ pile: 'Pile.1' });
-    expect(endpoint.requests[0]?.operation).toBe('core.snapshot');
-    expect(endpoint.requests[0]).not.toHaveProperty('script');
-    const call = endpoint.requests[1];
-    expect(call?.operation).toBe('module.item-piles.13.get_pile');
-    expect(call?.args).toEqual({ pile: 'Pile.1' });
-    expect(call?.write).toBe(false);
-    expect(call).not.toHaveProperty('script');
-    expect(provider.capabilities.has('runtime.named')).toBe(true);
-    await provider.disconnect();
-  });
-
-  it('routes a core write through a named operation', async () => {
-    const endpoint = await relay((body, respond) => {
-      if (body.operation === 'core.snapshot') {
-        respond({ success: true, result: envelope() });
-        return;
-      }
-      respond({ success: true, result: [] });
-    });
-    const provider = named(endpoint, { writeEnabled: true });
-    await provider.connect();
-    await provider.deleteActorItem('actor00000000001', 'item000000000001');
-    const call = endpoint.requests[1];
-    expect(call?.operation).toBe('core.modify_document');
-    expect(call?.write).toBe(true);
-    expect(call).not.toHaveProperty('script');
-    await provider.disconnect();
-  });
-
-  it('refuses a binding without a named operation', async () => {
-    const endpoint = await relay((_body, respond) =>
-      respond({ success: true, result: envelope() }),
-    );
-    const provider = named(endpoint);
-    await provider.connect();
-    await expect(provider.execute('return 1;', {}, { readOnly: true })).rejects.toMatchObject({
-      code: 'unsupported_operation',
-    });
-    await provider.disconnect();
-  });
-
-  it('rejects a transport path that belongs to the other mode', () => {
-    expect(() => named({ url: 'http://relay.test' }, { executeJsPath: '/execute-js' })).toThrow(
-      /executeJsPath requires runtimeMode 'execute-js'/,
-    );
-    expect(() =>
-      named(
-        { url: 'http://relay.test' },
-        { runtimeMode: 'execute-js', runtimePath: '/mcp/operation' },
-      ),
-    ).toThrow(/runtimePath requires runtimeMode 'named'/);
-  });
-
-  it('rejects a relay that reports another world for the same client', async () => {
-    let calls = 0;
-    const endpoint = await relay((_body, respond) => {
-      calls += 1;
-      if (calls === 1) {
-        respond({ success: true, result: envelope() });
-        return;
-      }
-      respond({
-        success: true,
-        result: {},
-        identity: { worldId: 'other-world', origin: 'https://foundry.example' },
-      });
-    });
-    const provider = named(endpoint);
-    await provider.connect();
-    await expect(
-      provider.execute('', {}, { readOnly: true, operation: 'core.roll_dice' }),
-    ).rejects.toMatchObject({ code: 'identity_mismatch' });
-    expect(provider.isConnected()).toBe(false);
-    await provider.disconnect();
-  });
 });

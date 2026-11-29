@@ -118,6 +118,12 @@ const ConfigSchema = z.object({
   }),
 });
 
+// Explicit external providers may use a non-HTTP transport. The legacy foundry
+// projection is diagnostic context only in that case, never an HTTP endpoint.
+const ExternalTargetConfigSchema = ConfigSchema.extend({
+  foundry: ConfigSchema.shape.foundry.extend({ url: z.string().min(1) }),
+});
+
 /**
  * TypeScript type derived from the ConfigSchema
  *
@@ -156,9 +162,11 @@ function loadConfig(): ResolvedConfig {
     foundry: {
       url:
         process.env.FOUNDRY_URL ??
-        (process.env.FOUNDRY_PROVIDER === 'rest-api'
-          ? process.env.FOUNDRY_REST_RELAY_URL
-          : undefined),
+        (process.env.FOUNDRY_PROVIDER === 'local-rest-api'
+          ? process.env.FOUNDRY_REST_URL
+          : ['rest-api', 'threehats'].includes(process.env.FOUNDRY_PROVIDER ?? '')
+            ? process.env.FOUNDRY_REST_RELAY_URL
+            : undefined),
       apiKey: process.env.FOUNDRY_API_KEY,
       restUrl: process.env.FOUNDRY_REST_URL || undefined,
       username: process.env.FOUNDRY_USERNAME,
@@ -185,7 +193,9 @@ function loadConfig(): ResolvedConfig {
   try {
     const configuredTargets = loadTargetConfiguration();
     const firstTarget = configuredTargets?.[0];
-    const parsed = ConfigSchema.parse({
+    const schema =
+      firstTarget?.provider.kind === 'external' ? ExternalTargetConfigSchema : ConfigSchema;
+    const parsed = schema.parse({
       ...rawConfig,
       foundry: firstTarget ? legacyConfigForTarget(firstTarget) : rawConfig.foundry,
     });

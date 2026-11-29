@@ -7,9 +7,13 @@ import type { FoundryProvider, ProviderConfig } from '../providers/types.js';
 const harness = vi.hoisted(() => ({
   targets: [] as TargetConfig[],
   createProvider: vi.fn(),
+  loadProviderRegistry: vi.fn(),
 }));
 
 vi.mock('../providers/factory.js', () => ({ createProvider: harness.createProvider }));
+vi.mock('../providers/registry.js', () => ({
+  loadProviderRegistry: harness.loadProviderRegistry,
+}));
 vi.mock('../utils/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 }));
@@ -79,6 +83,7 @@ describe('scripts/test-connection.ts', () => {
     previousExitCode = process.exitCode;
     harness.targets = [];
     harness.createProvider.mockReset();
+    harness.loadProviderRegistry.mockReset().mockResolvedValue({ create: harness.createProvider });
     vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
@@ -97,11 +102,10 @@ describe('scripts/test-connection.ts', () => {
       timeout: 10000,
     });
     const relay = target('beta', {
-      kind: 'rest-api',
+      kind: 'threehats',
       relayUrl: 'https://relay.example',
       apiKey: 'fixture-key',
       clientId: 'paired-beta',
-      executeJsPath: '/execute-js',
       timeout: 5000,
     });
     const first = providerFixture('alpha', 2);
@@ -115,6 +119,7 @@ describe('scripts/test-connection.ts', () => {
 
     expect(harness.createProvider).toHaveBeenNthCalledWith(1, socket.provider);
     expect(harness.createProvider).toHaveBeenNthCalledWith(2, relay.provider);
+    expect(harness.loadProviderRegistry).toHaveBeenCalledWith([socket.provider, relay.provider]);
     expect(harness.createProvider.mock.calls[0]?.[0]).toMatchObject({
       socketPath: '/foundry/socket.io/',
     });
@@ -150,5 +155,57 @@ describe('scripts/test-connection.ts', () => {
       expect(provider.disconnect).toHaveBeenCalled();
       expect(provider.isConnected()).toBe(false);
     }
+  });
+
+  it('loads external factories before construction and reports the explicit provider label', async () => {
+    const external = target('extension', {
+      kind: 'external',
+      id: 'example-read-api',
+      modulePath: '/trusted/provider.mjs',
+      options: { apiKey: 'private-extension-key' },
+    });
+    harness.targets = [external];
+    const provider = providerFixture('extension', 1);
+    harness.createProvider.mockReturnValue(provider);
+    const { testConnection } = await import('../../scripts/test-connection.js');
+    await testConnection();
+    expect(harness.loadProviderRegistry).toHaveBeenCalledWith([external.provider]);
+    expect(harness.createProvider).toHaveBeenCalledTimes(1);
+    expect(harness.loadProviderRegistry.mock.invocationCallOrder[0]).toBeLessThan(
+      harness.createProvider.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(console.log).toHaveBeenCalledWith(
+      'Target: extension (External provider: example-read-api)',
+    );
+    expect(JSON.stringify(vi.mocked(console.log).mock.calls)).not.toContain(
+      'private-extension-key',
+    );
+    expect(provider.disconnect).toHaveBeenCalled();
+  });
+
+  it('redacts external credentials from startup and per-target errors', async () => {
+    harness.targets = [
+      target('extension', {
+        kind: 'external',
+        id: 'fixture',
+        modulePath: '/trusted/provider.mjs',
+        options: { credentials: { key: 'private-extension-key' } },
+      }),
+    ];
+    const { testConnection } = await import('../../scripts/test-connection.js');
+    harness.loadProviderRegistry.mockRejectedValueOnce(
+      new Error('Plugin rejected private-extension-key'),
+    );
+    await expect(testConnection()).rejects.toThrow('Plugin rejected [redacted]');
+    const provider = providerFixture('extension', 1);
+    vi.mocked(provider.searchActors).mockRejectedValueOnce(
+      new Error('Read rejected private-extension-key'),
+    );
+    harness.createProvider.mockReturnValue(provider);
+    await testConnection();
+    expect(console.log).toHaveBeenCalledWith('Actor read failed: Read rejected [redacted]');
+    expect(JSON.stringify(vi.mocked(console.log).mock.calls)).not.toContain(
+      'private-extension-key',
+    );
   });
 });

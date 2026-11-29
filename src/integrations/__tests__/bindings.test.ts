@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { createContractAjv } from '../ajv.js';
-import { loadIntegrations } from '../manifest.js';
+import { discoverIntegrations } from '../manifest.js';
 
 async function runBinding(path: string, context: Record<string, unknown>): Promise<unknown> {
   const script = await readFile(new URL(`../../../${path}`, import.meta.url), 'utf8');
@@ -12,7 +12,7 @@ async function runBinding(path: string, context: Record<string, unknown>): Promi
 }
 
 const packageRoot = fileURLToPath(new URL('../../../', import.meta.url));
-const packages = await loadIntegrations(packageRoot);
+const packages = await discoverIntegrations(packageRoot);
 const packageDirectories = packages.map((pkg) =>
   relative(packageRoot, pkg.root).replaceAll('\\', '/'),
 );

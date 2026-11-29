@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ToolCapabilityRegistry } from '../../foundry/capabilities.js';
 import {
   checkToolAvailability,
   getAvailableTools,
@@ -184,5 +185,73 @@ describe('dual transport (Socket.IO primary, REST bridge augment)', () => {
   it('names the bridge settings when a bridge-only tool is called over Socket.IO alone', () => {
     const result = checkToolAvailability('get_recent_logs', socketReadOnly);
     expect(result.status === 'blocked' && result.reason).toContain('FOUNDRY_REST_URL');
+  });
+});
+
+describe('target-scoped adapter capability registration', () => {
+  const operation = {
+    name: 'module_item-piles_get_items',
+    readOnly: true,
+    execution: 'named-read' as const,
+  };
+  const availability: ToolAvailability = {
+    transport: 'dual',
+    writeEnabled: true,
+    providerCapabilities: new Set(['runtime.named', 'runtime.execute']),
+  };
+
+  it('uses the same gate for registered reads without leaking to another target', () => {
+    const target = new ToolCapabilityRegistry([operation]);
+    expect(checkToolAvailability(operation.name, availability, target).status).toBe('available');
+    expect(
+      checkToolAvailability(operation.name, availability, new ToolCapabilityRegistry()).status,
+    ).toBe('unknown');
+    expect(
+      checkToolAvailability(operation.name, { ...availability, transport: 'socket' }, target)
+        .status,
+    ).toBe('blocked');
+    expect(
+      checkToolAvailability(operation.name, { transport: 'dual', writeEnabled: true }, target)
+        .status,
+    ).toBe('blocked');
+  });
+
+  it('requires the named runtime and rejects unclassified execution or adapter mutations', () => {
+    const target = new ToolCapabilityRegistry([operation]);
+    expect(
+      checkToolAvailability(
+        operation.name,
+        {
+          ...availability,
+          providerCapabilities: new Set(['runtime.execute']),
+        },
+        target,
+      ).status,
+    ).toBe('blocked');
+    for (const invalid of [
+      { ...operation, execution: undefined },
+      { ...operation, readOnly: false },
+      { ...operation, execution: 'socket-write' as const, readOnly: false },
+    ]) {
+      const registry = new ToolCapabilityRegistry([invalid]);
+      expect(checkToolAvailability(operation.name, availability, registry).status).toBe('unknown');
+    }
+  });
+
+  it('honors actual provider ports when the target exposes less than its transport mode', () => {
+    expect(
+      checkToolAvailability('get_chat_messages', {
+        transport: 'dual',
+        writeEnabled: true,
+        providerCapabilities: new Set(['core.read']),
+      }).status,
+    ).toBe('blocked');
+    expect(
+      checkToolAvailability('delete_actor_item', {
+        transport: 'dual',
+        writeEnabled: true,
+        providerCapabilities: new Set(['core.read']),
+      }).status,
+    ).toBe('blocked');
   });
 });

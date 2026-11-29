@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { IntegrationManager } from '../manager.js';
-import { type IntegrationLoadFailure, loadIntegrations } from '../manifest.js';
+import { discoverIntegrations, type IntegrationLoadFailure } from '../manifest.js';
 
 const roots: string[] = [];
 
@@ -29,7 +29,7 @@ async function integration(root: string, id: string, operation = 'read'): Promis
     updatedAt: '2026-11-22',
     status: 'experimental',
     upstream: { repository: null, reference: null, updatedAt: null, verifiedAt: null },
-    compatibility: { foundryVersions: [], integrationVersions: [], tested: [] },
+    compatibility: { foundry: {}, upstream: {}, tested: [] },
     operations: [
       {
         id: operation,
@@ -64,13 +64,13 @@ describe('integration package failure isolation', () => {
         await rm(join(broken, 'binding.js'));
       }
       const errors: IntegrationLoadFailure[] = [];
-      const packages = await loadIntegrations(root, { onError: (error) => errors.push(error) });
+      const packages = await discoverIntegrations(root, { onError: (error) => errors.push(error) });
       expect(packages.map((entry) => entry.manifest.id)).toEqual(['healthy']);
       expect(errors).toHaveLength(1);
       expect(errors[0]).toMatchObject({ kind: 'module', id: 'broken' });
       expect(errors[0]?.error.code).toBe('invalid_manifest');
       // Packaging checks remain strict instead of hiding a broken distribution.
-      await expect(loadIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
+      await expect(discoverIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
     },
   );
 
@@ -83,7 +83,7 @@ describe('integration package failure isolation', () => {
     const manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8'));
     manifest.operations[0][field] = value;
     await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest));
-    await expect(loadIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
+    await expect(discoverIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
   });
 
   it('rejects a legacy manifest that still declares a Python entrypoint', async () => {
@@ -92,7 +92,7 @@ describe('integration package failure isolation', () => {
     const manifest = JSON.parse(await readFile(join(directory, 'manifest.json'), 'utf8'));
     manifest.entrypoint = 'adapter.py';
     await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest));
-    await expect(loadIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
+    await expect(discoverIntegrations(root)).rejects.toMatchObject({ code: 'invalid_manifest' });
   });
 
   it('withholds every owner of a colliding public name while keeping unrelated packages', async () => {
@@ -101,11 +101,11 @@ describe('integration package failure isolation', () => {
     await integration(root, 'alpha', 'beta_read');
     await integration(root, 'healthy');
     const errors: IntegrationLoadFailure[] = [];
-    const packages = await loadIntegrations(root, { onError: (error) => errors.push(error) });
+    const packages = await discoverIntegrations(root, { onError: (error) => errors.push(error) });
     expect(packages.map((entry) => entry.manifest.id)).toEqual(['healthy']);
     expect(errors.map((failure) => failure.id).sort()).toEqual(['alpha', 'alpha_beta']);
     expect(errors.every((failure) => failure.error.code === 'duplicate_tool')).toBe(true);
-    await expect(loadIntegrations(root)).rejects.toMatchObject({ code: 'duplicate_tool' });
+    await expect(discoverIntegrations(root)).rejects.toMatchObject({ code: 'duplicate_tool' });
   });
 
   it('does not reserve public names for a package that failed binding validation', async () => {
@@ -114,7 +114,7 @@ describe('integration package failure isolation', () => {
     await integration(root, 'alpha_beta', 'read');
     await rm(join(broken, 'binding.js'));
     const errors: IntegrationLoadFailure[] = [];
-    const packages = await loadIntegrations(root, { onError: (error) => errors.push(error) });
+    const packages = await discoverIntegrations(root, { onError: (error) => errors.push(error) });
     expect(packages.map((entry) => entry.manifest.id)).toEqual(['alpha_beta']);
     expect(errors.map((failure) => failure.id)).toEqual(['alpha']);
     expect(errors[0]?.error.code).toBe('invalid_manifest');
@@ -134,7 +134,8 @@ describe('integration package failure isolation', () => {
     const manager = new IntegrationManager({
       targetId: 'activation',
       packageRoot: root,
-      execute: async (script) => (script.includes('ready') ? { ready: true } : { ok: true }),
+      packages: ['broken', 'healthy'].map((id) => ({ kind: 'module', id, path: `modules/${id}` })),
+      execute: async (operation) => (operation.endsWith('#probe') ? { ready: true } : { ok: true }),
     });
     try {
       await manager.reconcile({
@@ -161,7 +162,11 @@ describe('integration package failure isolation', () => {
     const manager = new IntegrationManager({
       targetId: 'world',
       packageRoot: root,
-      execute: async (script) => (script.includes('ready') ? { ready: true } : { ok: true }),
+      packages: [
+        { kind: 'system', id: 'unused-system', path: 'systems/unused-system' },
+        { kind: 'module', id: 'healthy', path: 'modules/healthy' },
+      ],
+      execute: async (operation) => (operation.endsWith('#probe') ? { ready: true } : { ok: true }),
     });
     try {
       await manager.reconcile({

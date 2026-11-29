@@ -6,6 +6,7 @@
  */
 
 import { config } from '../config/index.js';
+import { DiagnosticsClient } from '../diagnostics/client.js';
 import { probeRestModule, RestKeyRejectedError } from '../foundry/rest-probe.js';
 import type { FoundryCore, FoundryProvider } from '../providers/types.js';
 import { logger } from './logger.js';
@@ -36,7 +37,7 @@ export interface HealthReport {
     details: string;
   };
   authentication: {
-    method: 'api-key' | 'credentials' | 'none';
+    method: 'api-key' | 'credentials' | 'provider' | 'none';
     status: 'valid' | 'invalid' | 'untested';
     emoji: string;
   };
@@ -64,7 +65,8 @@ const REST_BRIDGE_GUIDE =
  */
 export class DiagnosticSystem {
   constructor(
-    private provider: FoundryCore & Partial<Pick<FoundryProvider, 'kind' | 'capabilities'>>,
+    private provider: FoundryCore &
+      Partial<Pick<FoundryProvider, 'kind' | 'capabilities' | 'supportsTool'>>,
     private connection: {
       url: string;
       apiKey?: string | undefined;
@@ -89,11 +91,20 @@ export class DiagnosticSystem {
         return this.createConnectivityDiagnostic();
       }
 
-      // Test REST API availability
-      const hasRestApi = await this.testRestApiAvailability();
-
-      if (!hasRestApi && this.requiresRestApi(feature)) {
-        return this.createRestApiDiagnostic(feature);
+      const tool = {
+        actors: 'search_actors',
+        items: 'search_items',
+        scenes: 'get_scene_info',
+        diagnostics: 'get_system_health',
+      }[feature];
+      if (!this.supportsTool(tool, feature === 'diagnostics' ? 'diagnostics.read' : 'core.read')) {
+        return {
+          explanation: `The selected ${this.provider.kind ?? 'Foundry'} provider does not support ${feature}.`,
+          suggestions:
+            'Check get_target_status and the selected provider capabilities. Choose a target with a supported operation for this feature.',
+          severity: 'info',
+          canContinue: true,
+        };
       }
 
       // Test authentication
@@ -101,6 +112,19 @@ export class DiagnosticSystem {
 
       if (!authResult.valid) {
         return this.createAuthenticationDiagnostic(authResult);
+      }
+
+      if (feature === 'diagnostics' && !(await this.testDiagnostics())) {
+        return this.usesLegacyRestRoutes()
+          ? this.createRestApiDiagnostic(feature)
+          : {
+              explanation:
+                'The selected provider is connected, but its system-health operation is unavailable.',
+              suggestions:
+                'Check get_target_status and the configured provider endpoint for the failed health request.',
+              severity: 'warning',
+              canContinue: true,
+            };
       }
 
       // Feature-specific diagnostics
@@ -160,7 +184,12 @@ export class DiagnosticSystem {
       // Test authentication
       const authResult = await this.testAuthentication();
       report.authentication = {
-        method: this.usesApiKeyAuthentication() ? 'api-key' : 'credentials',
+        method:
+          this.provider.kind === 'external'
+            ? 'provider'
+            : this.usesApiKeyAuthentication()
+              ? 'api-key'
+              : 'credentials',
         status: authResult.valid ? 'valid' : 'invalid',
         emoji: authResult.valid ? '✅' : '❌',
       };
@@ -170,11 +199,13 @@ export class DiagnosticSystem {
       report.features.actorSearch = await this.testActorSearch();
       report.features.itemSearch = await this.testItemSearch();
       report.features.sceneData = await this.testSceneData();
-      report.features.diagnostics = report.restApiAvailable;
+      report.features.diagnostics = await this.testDiagnostics();
 
-      report.websocketAvailable =
-        (this.provider.kind === 'socketio' || this.provider.kind === 'composite') &&
-        this.provider.isConnected();
+      const connectionReport = this.provider.getConnectionReport?.();
+      report.websocketAvailable = connectionReport
+        ? connectionReport.socket.used && connectionReport.socket.connected
+        : (this.provider.kind === 'socketio' || this.provider.kind === 'composite') &&
+          this.provider.isConnected();
 
       // Update connectivity status based on feature availability
       if (report.restApiAvailable) {
@@ -215,10 +246,10 @@ export class DiagnosticSystem {
     output += `  • Dice Rolling: ${report.features.diceRolling ? '✅ Working' : '❌ Failed'}\n`;
     output += `  • Actor Search: ${report.features.actorSearch ? '✅ Full access' : '⚠️ Limited/None'}\n`;
     output += `  • Item Search: ${report.features.itemSearch ? '✅ Full access' : '⚠️ Limited/None'}\n`;
-    output += `  • Scene Data: ${report.features.sceneData ? '✅ Real data' : '⚠️ Mock data only'}\n`;
+    output += `  • Scene Data: ${report.features.sceneData ? '✅ Real data' : '⚠️ Unavailable'}\n`;
     output += `  • System Diagnostics: ${report.features.diagnostics ? '✅ Available' : '❌ Unavailable'}\n\n`;
 
-    if (!report.restApiAvailable) {
+    if (!report.restApiAvailable && this.usesLegacyRestRoutes()) {
       output += '💡 **Unlock Full Features** (optional REST bridge):\n';
       output += `  → Module and bridge server: ${REST_BRIDGE_REPO}\n`;
       output += `  → Module manifest URL: ${REST_BRIDGE_MANIFEST}\n`;
@@ -282,21 +313,29 @@ export class DiagnosticSystem {
     error?: string;
   }): DiagnosticResult {
     const isApiKey = this.usesApiKeyAuthentication();
-    const method = isApiKey ? 'API key' : 'username/password';
+    const method =
+      this.provider.kind === 'external'
+        ? 'provider-managed authentication'
+        : isApiKey
+          ? 'API key'
+          : 'username/password';
 
     return {
       explanation: authResult.error
         ? `Authentication failed using ${method}: ${authResult.error}`
         : `Authentication failed using ${method}.`,
-      suggestions: isApiKey
-        ? "• **Check API key** - Verify the key is correct and hasn't expired\n" +
-          '• **Regenerate key** - Generate a new API key in FoundryVTT module settings\n' +
-          '• **Bridge status** - Ensure the module is enabled, the bridge server is running and a Gamemaster is logged in\n' +
-          '• **Restart FoundryVTT** - Sometimes a restart resolves authentication issues'
-        : '• **Check credentials** - Verify username and password are correct\n' +
-          '• **User permissions** - Ensure the user has required permissions\n' +
-          '• **Case sensitivity** - Check for typos in username (case-sensitive)\n' +
-          '• **User status** - Make sure the user account is active',
+      suggestions:
+        this.provider.kind === 'external'
+          ? 'Check the selected external provider configuration and its authentication requirements.'
+          : isApiKey
+            ? "• **Check API key** - Verify the key is correct and hasn't expired\n" +
+              '• **Regenerate key** - Generate a new API key in FoundryVTT module settings\n' +
+              '• **Bridge status** - Ensure the module is enabled, the bridge server is running and a Gamemaster is logged in\n' +
+              '• **Restart FoundryVTT** - Sometimes a restart resolves authentication issues'
+            : '• **Check credentials** - Verify username and password are correct\n' +
+              '• **User permissions** - Ensure the user has required permissions\n' +
+              '• **Case sensitivity** - Check for typos in username (case-sensitive)\n' +
+              '• **User status** - Make sure the user account is active',
       severity: 'error',
       canContinue: false,
       documentationUrl:
@@ -309,7 +348,7 @@ export class DiagnosticSystem {
    */
   private async createFeatureSpecificDiagnostic(feature: string): Promise<DiagnosticResult> {
     return {
-      explanation: `Connected with full access, but no ${feature} data found.`,
+      explanation: `The provider is connected, but no ${feature} data was returned.`,
       suggestions:
         `• **Check data exists** - Verify that ${feature} exist in your FoundryVTT world\n` +
         '• **User permissions** - Ensure you have permission to view this data\n' +
@@ -345,11 +384,21 @@ export class DiagnosticSystem {
     };
   }
 
-  /**
-   * Test if feature requires REST API
-   */
-  private requiresRestApi(feature: string): boolean {
-    return feature === 'diagnostics';
+  private supportsTool(name: string, capability?: string): boolean {
+    return (
+      (!capability || !this.provider.capabilities || this.provider.capabilities.has(capability)) &&
+      this.provider.supportsTool?.(name) !== false
+    );
+  }
+
+  /** Only the native/legacy client owns the historical bridge probe. */
+  private usesLegacyRestRoutes(): boolean {
+    return (
+      this.provider.kind === undefined ||
+      this.provider.kind === 'legacy-rest' ||
+      this.provider.kind === 'socketio' ||
+      this.provider.kind === 'composite'
+    );
   }
 
   private connectionUrl(): string {
@@ -362,17 +411,29 @@ export class DiagnosticSystem {
   /** Provider selection takes precedence over unrelated legacy environment credentials. */
   private usesApiKeyAuthentication(): boolean {
     if (this.provider.kind !== undefined) {
-      return this.provider.kind === 'legacy-rest' || this.provider.kind === 'rest-api';
+      return (
+        this.provider.kind === 'legacy-rest' ||
+        this.provider.kind === 'rest-api' ||
+        this.provider.kind === 'local-rest-api' ||
+        this.provider.kind === 'threehats'
+      );
     }
     const mode = this.provider.getTransportMode?.();
     return mode === undefined ? Boolean(this.connection.apiKey) : mode === 'rest';
   }
 
   /**
-   * Test REST API availability: the module answers its authenticated
-   * /api/world route with JSON (#230). Same probe as `FoundryCore.connect()`.
+   * The native/legacy bridge proves availability with /api/world (#230).
+   * Explicit providers already check their own API in testConnection(); their
+   * connection report must not trigger requests to unrelated legacy routes.
    */
   private async testRestApiAvailability(): Promise<boolean> {
+    if (!this.usesLegacyRestRoutes()) {
+      const report = this.provider.getConnectionReport?.();
+      return report
+        ? report.rest.configured && report.rest.reachable === true
+        : this.provider.getTransportMode?.() === 'rest' && this.provider.isConnected();
+    }
     if (this.provider.capabilities && !this.provider.capabilities.has('diagnostics.read')) {
       return false;
     }
@@ -390,7 +451,7 @@ export class DiagnosticSystem {
    */
   private async testAuthentication(): Promise<{ valid: boolean; error?: string }> {
     try {
-      if (this.provider.kind === 'rest-api' || this.provider.kind === 'composite') {
+      if (!this.usesLegacyRestRoutes() || this.provider.kind === 'composite') {
         return { valid: this.provider.isConnected() };
       }
       if (this.usesApiKeyAuthentication()) {
@@ -418,6 +479,9 @@ export class DiagnosticSystem {
    * Test dice rolling functionality
    */
   private async testDiceRolling(): Promise<boolean> {
+    if (!this.supportsTool('roll_dice')) {
+      return false;
+    }
     try {
       const result = await this.provider.rollDice('1d20', 'Health check test');
       if (typeof result.total !== 'number') {
@@ -428,6 +492,7 @@ export class DiagnosticSystem {
       const requiresServerRoll =
         this.provider.kind === 'legacy-rest' ||
         this.provider.kind === 'rest-api' ||
+        this.provider.kind === 'local-rest-api' ||
         (this.provider.kind === undefined && Boolean(this.connection.apiKey));
       if (requiresServerRoll && result.source !== 'server') {
         logger.warn('Dice health check: REST dice roll fell back to the local roller');
@@ -444,6 +509,9 @@ export class DiagnosticSystem {
    * Test actor search functionality
    */
   private async testActorSearch(): Promise<boolean> {
+    if (!this.supportsTool('search_actors', 'core.read')) {
+      return false;
+    }
     try {
       const result = await this.provider.searchActors({ limit: 1 });
       return Array.isArray(result.actors);
@@ -457,6 +525,9 @@ export class DiagnosticSystem {
    * Test item search functionality
    */
   private async testItemSearch(): Promise<boolean> {
+    if (!this.supportsTool('search_items', 'core.read')) {
+      return false;
+    }
     try {
       const result = await this.provider.searchItems({ limit: 1 });
       return Array.isArray(result.items);
@@ -470,11 +541,27 @@ export class DiagnosticSystem {
    * Test scene data functionality
    */
   private async testSceneData(): Promise<boolean> {
+    if (!this.supportsTool('get_scene_info', 'core.read')) {
+      return false;
+    }
     try {
       const result = await this.provider.getCurrentScene();
       return !!result && typeof result.name === 'string';
     } catch (error) {
       logger.debug('Scene data test failed:', error);
+      return false;
+    }
+  }
+
+  private async testDiagnostics(): Promise<boolean> {
+    if (!this.supportsTool('get_system_health', 'diagnostics.read')) {
+      return false;
+    }
+    try {
+      await new DiagnosticsClient(this.provider).getSystemHealth();
+      return true;
+    } catch (error) {
+      logger.debug('System health test failed:', error);
       return false;
     }
   }
