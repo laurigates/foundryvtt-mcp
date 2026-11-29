@@ -146,6 +146,124 @@ reported **one skipped test**, as intended; this is not a live compatibility pas
 See [Live verification](../guides/live-verification.md) for the exact configuration,
 commands and evidence boundaries.
 
+### Follow-up: native verification on Foundry 13 and 14
+
+The native path was exercised against **Foundry 13.351** and **14.371** on
+2026-11-29. The worlds used a minimal synthetic system with stored actor
+attributes, embedded items, journals, linked tokens and combatants. This verifies
+generic native document behavior; it does not verify game-system rules or module
+APIs.
+
+The following implementation checkpoints were published:
+
+- `148370d5`: use the authenticated session cookie returned by `POST /join`.
+  The previous client was rejected by 14.371 after reusing its invalidated
+  pre-login session. The corrected path also connected successfully to 13.351.
+- `bbb4043d`: send diagnostics to stderr. Tests launch the actual MCP entrypoint
+  and validate every stdout line with the SDK's protocol parser at default and
+  debug log levels.
+- `ed1c696f`: request world snapshots through acknowledgement callbacks, honor
+  bounded `retryAfter` responses, invalidate snapshots after confirmed writes,
+  preserve native null/deletion semantics, and report Item update deltas without
+  assuming unchanged fields were returned. Live tests now honor their explicit
+  timeout and verify persisted combatants independently of the returned count.
+- `89484003`: preserve newer broadcasts and confirmed writes when a snapshot
+  arrives late, and retain confirmed parent IDs when a multi-step creation fails.
+  The controlled failure checks are detailed below.
+
+| Live verification | Foundry 13.351 | Foundry 14.371 |
+|---|---|---|
+| Authentication, connection, world data, read contracts and resources | 34 passed | 34 passed |
+| Actor currency, embedded item, active effect and token mutation cases | 4 passed | 4 passed |
+| Combat creation, initiative and turn cases | 3 passed | 3 passed |
+| Total selected native cases | **41 passed** | **41 passed** |
+| Fixture-dependent skipped cases | **0** | **0** |
+| Independent persisted-state restoration checks | Passed after every phase | Passed after every phase |
+
+Combat creation was tested with no active encounter; initiative and turn changes
+were tested with an active encounter. Tests excluded deliberately by those phase
+filters are separate from fixture-dependent skips. Restoration compared document
+state while excluding audit timestamps, and checked that temporary encounters
+were absent afterward.
+
+A separate test launched the built MCP server through the SDK's stdio client
+with both worlds connected simultaneously. Corresponding documents deliberately
+shared IDs while their names and values differed. It passed initialization,
+tool/resource discovery, concurrent and reversed reads, response provenance,
+ambiguous/unknown target rejection, isolation from an unavailable third target,
+and write rejection on the read-only target. A write on the enabled target was
+observed by the next ordinary read, left the other world unchanged, and was
+restored with an independent server readback. No manual refresh tool was used.
+The earlier build reproduced the stale-value failure on that same write/read
+sequence; the corrected build passed with zero protocol errors.
+
+The production session/catalog `providers-live` suite also passed all **four
+configured native checks** across the two targets, including closing one target
+without substituting or disconnecting the other. Its optional adapter-read case
+was explicitly skipped because no adapter read cases were configured. That skip
+is not a claim of adapter compatibility.
+
+At `ed1c696f`, `just qa` passed **1,446 Vitest tests in 80 files** and **646 Node
+package tests**. Coverage was **81.51% statements, 74.97% branches, 83.55%
+functions and 81.66% lines**. Build, startup smoke, fresh-package installation,
+legacy imports/declarations and packaged contract checks passed. These package
+checks still cover six variants, 258 schemas and 168 recipe contracts; they do
+not execute system/module operations in Foundry.
+
+### Concurrent snapshots and partially completed creation
+
+Two additional failure paths were reproduced and corrected after the first live
+checkpoint:
+
+1. A delayed world snapshot could overwrite a newer document broadcast or a
+   confirmed write in the same connection. A per-provider content revision now
+   detects that conflict. Only the snapshot read is retried, at most three times
+   after the first attempt and within the original deadline. Snapshot publication
+   and write invalidation happen inside their acknowledgement callbacks, closing
+   the additional Promise-continuation window. Continued contention produces
+   `snapshot_busy`; the next ordinary read can recover without reconnecting.
+2. Creating a Combat and then failing to create its Combatant documents lost the
+   ID of the already-created parent. The ID is now recorded from its validated
+   acknowledgement and retained through cancellation, reconnection and the final
+   catalog response check. Confirmed partial results use `partial_failure`;
+   uncertain results remain `outcome_unknown`. Counts come from distinct valid
+   IDs actually acknowledged by the server. The implementation neither repeats
+   the write nor deletes the created encounter automatically.
+
+The creation record belongs to one call and contains only validated document
+references. Decorating an error creates a new error instance, preserving its
+contract; it does not modify a frozen error or contaminate another call that
+reuses the same exception.
+
+Both fixes were checked against **13.351 and 14.371** with controlled timing and
+failure injection. For the snapshot case, an actual server snapshot was held
+while another authenticated socket changed the document; releasing the older
+response reproduced the failure before the correction and preserved the newer
+value afterward. A separate case confirmed the same protection for a write
+acknowledgement without a broadcast to its sender.
+
+For partial creation, the second native request was deliberately directed at a
+nonexistent parent to obtain a real server rejection. Before the correction the
+MCP result lost the confirmed Combat ID. Afterward it returned an error containing
+that ID, the real parent remained observable, and exactly one parent request and
+one child request were sent. Test cleanup subsequently removed the temporary
+encounter and independently confirmed restoration. These are controlled failure
+tests, not claims that normal valid requests should fail.
+
+The final quality gate passed **1,473 Vitest tests in 81 files** and **646 Node
+package tests**. Coverage was **81.64% statements, 75.18% branches, 83.78%
+functions and 81.78% lines**, with thresholds unchanged. The 27 additional
+regressions cover snapshot conflicts and partial-creation boundaries, including
+late replies, concurrent refreshes, recovery after contention, reused/frozen
+errors and connection changes between writes. Build, startup smoke and the
+fresh-package smoke checks also passed.
+
+The final built artifact then repeated all **41 selected native cases per
+version**, with zero fixture-dependent skips and successful persisted-state
+restoration. The two-world MCP stdio round-trip also passed again with **zero
+protocol errors**, followed by the four configured native `providers-live`
+checks. The optional unconfigured adapter-read case remained explicitly skipped.
+
 ## Actual runtime limits
 
 The standard local bridge and ThreeHats do not currently implement the shipped
@@ -180,15 +298,16 @@ A configured `providers-live` run against an unlaunched server failed at
 preflight as expected. This is negative readiness evidence, not an
 authenticated-world test.
 
-Authenticated document round-trips, installed system/module behavior and live
-bridge/ThreeHats checks remain pending. The build, unit, package and smoke results
-above do not establish live compatibility for those combinations.
+Authenticated native document round-trips are verified above. Installed
+game-system/module behavior and live bridge/ThreeHats checks remain pending.
+The native, unit, package and smoke results do not establish compatibility for
+those combinations. Their package manifests therefore retain `verified: null`
+and empty live-tested matrices.
 
 ## Remaining work after this revision
 
-1. Prepare a disposable launched world with its exact system/module versions,
-   then run the real native read/write round-trip and
-   record exact Foundry/system/module builds and outcomes.
+1. Extend verification from the synthetic core fixture to the intended installed
+   game systems and modules, recording their exact builds and operation results.
 2. Verify the deployed local bridge and ThreeHats versions against real clients;
    fixture agreement is not live evidence.
 3. Implement or agree the actual Foundry-side named adapter handlers before
