@@ -14,6 +14,7 @@
     "tests/integration/tokens.integration.test.ts",
     "src/__tests__/live-verification-config.test.ts",
     "src/__tests__/live-verification-harness.test.ts",
+    "src/__tests__/native-stdio-verification.test.ts",
     "vitest.integration.config.ts"
   ],
   "exclude": [

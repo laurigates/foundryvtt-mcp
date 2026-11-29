@@ -10,6 +10,10 @@ mutation tests, and from `parity`. Its setup never waits for the historical
 server on port `30001`. Selecting only `providers-live` is required for the
 read-only run described here.
 
+The separate [`native-stdio-live` project](#built-mcp-multiworld-fixture-check)
+launches the built MCP process and verifies prepared actors with colliding IDs.
+It has its own explicit configuration and optional native write/restoration case.
+
 ## Prerequisites and explicit opt-in
 
 Install the repository dependencies and start a genuine, licensed Foundry
@@ -84,6 +88,114 @@ cache ownership; it does not read an identical actor/document ID from two worlds
 and compare expected game content. Such fixture-specific reads, event delivery,
 cache updates after mutations and native write round-trips require additional
 live tests against a prepared world.
+
+## Built MCP multiworld fixture check
+
+The `native-stdio-live` project exercises `dist/index.js` through the actual MCP
+SDK stdio client. It checks target discovery, world resources, provenance,
+concurrent and reversed actor reads, rejected ambiguous/unknown selections,
+disabled-write enforcement and protocol framing. An optional writer adds a
+native HP change, its next ordinary read without manual refresh, isolation from
+the other worlds, and restoration. Fresh native connections then check persisted
+values independently of the MCP process, including after a failed verification.
+
+Prepare dedicated fixture worlds before running this test. The harness does not
+create or choose actors for you. It requires:
+
+- At least two distinct pinned worlds, using native `socketio` providers only.
+  Bridge augmentation and optional integrations are disabled for this core test.
+- One actor per live target, with the **same 16-character actor ID** in every
+  world, a different expected name per world, and finite stored HP/max HP exposed
+  by the core actor tool. All actors have the same initial HP so a wrongly routed
+  disabled-write probe still requests the existing value in either world.
+- `integrationsEnabled: false` and an empty `integrationPackages` allowlist on
+  every target. Ordinary production target settings do not opt into this test.
+- At most one explicit writer. Both its target's `writeEnabled: true` and the
+  top-level `write` case must be present. Its new HP must differ from the baseline
+  and remain between zero and the fixture maximum. All other targets have writes
+  disabled. Without `write`, every target must have writes disabled.
+
+Use a private configuration with this shape, replacing the world/actor details
+and endpoint placeholders with your prepared fixtures:
+
+```json
+{
+  "version": 1,
+  "targets": [
+    {
+      "id": "one",
+      "expectedWorldId": "fixture-world-one",
+      "provider": {
+        "kind": "socketio",
+        "baseUrl": "http://world-one.invalid",
+        "usernameEnv": "STDIO_ONE_USER",
+        "passwordEnv": "STDIO_ONE_PASSWORD",
+        "timeout": 30000,
+        "retryAttempts": 0
+      },
+      "integrationsEnabled": false,
+      "integrationPackages": [],
+      "writeEnabled": false
+    },
+    {
+      "id": "two",
+      "expectedWorldId": "fixture-world-two",
+      "provider": {
+        "kind": "socketio",
+        "baseUrl": "http://world-two.invalid",
+        "usernameEnv": "STDIO_TWO_USER",
+        "passwordEnv": "STDIO_TWO_PASSWORD",
+        "timeout": 30000,
+        "retryAttempts": 0
+      },
+      "integrationsEnabled": false,
+      "integrationPackages": [],
+      "writeEnabled": true
+    }
+  ],
+  "actors": [
+    { "targetId": "one", "actorId": "AAAAAAAAAAAAAAAA", "name": "Fixture actor one", "hp": 10, "maxHp": 20 },
+    { "targetId": "two", "actorId": "AAAAAAAAAAAAAAAA", "name": "Fixture actor two", "hp": 10, "maxHp": 20 }
+  ],
+  "write": { "targetId": "two", "hp": 9 },
+  "timeoutMs": 45000
+}
+```
+
+Build first, then select only this project:
+
+```bash
+bun run build
+FOUNDRY_LIVE_STDIO_FILE=/absolute/private/native-stdio.json \
+  bun run test:integration --project native-stdio-live
+```
+
+`FOUNDRY_LIVE_STDIO_JSON` accepts the same structure instead of a file; set exactly
+one source. Credential environment references are resolved by the production
+target parser. The subprocess starts in an empty temporary directory, with the
+resolved test targets, so a checkout's ordinary target file or dotenv settings
+cannot select other worlds. Its default logging level is retained to detect
+diagnostic output contaminating stdout. stderr is drained without publishing
+its contents.
+
+To add an unavailable-target isolation case, add a separately configured native
+target with `writeEnabled: false`, an explicit world pin, and a deliberately
+unavailable endpoint; set `offlineTargetId` to its ID and omit it from `actors`.
+That target must reach an offline/error state. An unexpectedly ready target fails
+the case. All other configured targets must have an actor case and become ready.
+
+Disabled-write probes require the exact `writes_disabled` result and expected
+provenance. A timeout, uncertain outcome or unrelated error is a failure, not a
+successful rejection. Writes are never retried. After any attempted configured
+write, the harness attempts to restore the original HP even when the request's
+outcome was uncertain. Restoration, independent readback and process cleanup
+failures remain failing results. A failed test does not guarantee that a faulty
+server left every fixture unchanged; inspect the recorded failure before reuse.
+
+Without either stdio configuration source, this project reports one explicit
+skip and opens no connection. That skip is not runtime evidence. The project
+does not certify any installed game system, module, HTTP provider or named
+integration operation, and it never changes compatibility manifests.
 
 ## Optional adapter read cases
 
