@@ -55,9 +55,18 @@ const TOP_LEVEL_COLLECTIONS: Record<string, keyof WorldData> = {
 const EMBEDDED_COLLECTIONS: Record<string, Record<string, string>> = {
   Actor: { Item: 'items', ActiveEffect: 'effects' },
   Scene: { Token: 'tokens', AmbientLight: 'lights', Wall: 'walls', Drawing: 'drawings' },
+  JournalEntry: { JournalEntryPage: 'pages' },
   Combat: { Combatant: 'combatants' },
   Item: { ActiveEffect: 'effects' },
 };
+
+/** Unhandled events may affect cached data and require a fresh snapshot. */
+export type DocumentBroadcastStatus = 'applied' | 'irrelevant' | 'unhandled';
+
+interface BroadcastApplication {
+  changed: boolean;
+  unhandled: boolean;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -93,6 +102,13 @@ export function parseDocumentBroadcast(payload: unknown): DocumentBroadcast | nu
   const broadcast: DocumentBroadcast = { type, action, result };
 
   const parentUuid = isRecord(operation) ? operation.parentUuid : undefined;
+  if (
+    parentUuid !== undefined &&
+    parentUuid !== null &&
+    (typeof parentUuid !== 'string' || !parentUuid.trim())
+  ) {
+    return null;
+  }
   if (typeof parentUuid === 'string' && parentUuid) {
     broadcast.parentUuid = parentUuid;
   }
@@ -155,44 +171,66 @@ function sanitize(doc: Record<string, unknown>): Record<string, unknown> {
 
 /**
  * Recursively merges `patch` into `target`, matching FoundryVTT's own update
- * semantics: keys merge, `null` deletes, arrays replace wholesale.
+ * semantics: keys merge, explicit `null` values remain null, arrays replace
+ * wholesale, and `-=field` removes a field. Nullable fields such as combat turn
+ * and initiative are values, not document-field deletion instructions. Dotted
+ * paths are not interpreted here and require reconciliation from a snapshot.
  *
  * Prototype-polluting keys are dropped rather than merged (see
  * {@link FORBIDDEN_KEYS}).
+ * @returns whether any update path was unsupported
  */
-function mergePatch(target: Record<string, unknown>, patch: Record<string, unknown>): void {
+function mergePatch(target: Record<string, unknown>, patch: Record<string, unknown>): boolean {
+  let unhandled = false;
   for (const [key, value] of Object.entries(patch)) {
-    if (FORBIDDEN_KEYS.has(key)) {
+    // Literal comparisons rather than FORBIDDEN_KEYS.has: static analysis only
+    // follows a guard it can see, and without one this assignment is reported
+    // as a prototype-polluting sink.
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
       continue;
     }
-    if (value === null) {
-      delete target[key];
+    if (key.includes('.')) {
+      unhandled = true;
       continue;
     }
-    if (isRecord(value) && isRecord(target[key])) {
-      mergePatch(target[key] as Record<string, unknown>, value);
+    if (key.startsWith('-=')) {
+      const field = key.slice(2);
+      if (!field || FORBIDDEN_KEYS.has(field)) {
+        unhandled = true;
+        continue;
+      }
+      delete target[field];
+      continue;
+    }
+    if (isRecord(value)) {
+      const nested = isRecord(target[key]) ? target[key] : {};
+      unhandled = mergePatch(nested as Record<string, unknown>, value) || unhandled;
+      target[key] = nested;
       continue;
     }
     target[key] = value;
   }
+  return unhandled;
 }
 
 /**
  * Applies one broadcast to a document array in place.
  *
- * @returns true if the collection changed
+ * Tracks partial application too: one valid entry cannot hide an unhandled entry.
  */
 function applyToCollection(
   collection: Array<Record<string, unknown>>,
   action: DocumentBroadcast['action'],
   result: unknown[],
-): boolean {
+): BroadcastApplication {
   let changed = false;
+  let unhandled = false;
 
   if (action === 'delete') {
     // `result` is an array of deleted document ids.
     for (const id of result) {
-      if (typeof id !== 'string') {
+      if (typeof id !== 'string' || !id) {
+        unhandled = true;
         continue;
       }
       const index = collection.findIndex((doc) => doc._id === id);
@@ -201,11 +239,12 @@ function applyToCollection(
         changed = true;
       }
     }
-    return changed;
+    return { changed, unhandled };
   }
 
   for (const doc of result) {
-    if (!isRecord(doc) || typeof doc._id !== 'string') {
+    if (!isRecord(doc) || typeof doc._id !== 'string' || !doc._id) {
+      unhandled = true;
       continue;
     }
     const existing = collection.find((d) => d._id === doc._id);
@@ -213,7 +252,7 @@ function applyToCollection(
     if (action === 'create') {
       // Upsert, not push — re-applying a create must not duplicate the document.
       if (existing) {
-        mergePatch(existing, doc);
+        unhandled = mergePatch(existing, doc) || unhandled;
       } else {
         collection.push(sanitize(doc));
       }
@@ -223,12 +262,15 @@ function applyToCollection(
 
     // update: FoundryVTT broadcasts the diff, so merge rather than replace.
     if (existing) {
-      mergePatch(existing, doc);
+      unhandled = mergePatch(existing, doc) || unhandled;
       changed = true;
+    } else {
+      // A diff cannot reconstruct a document missing from this snapshot.
+      unhandled = true;
     }
   }
 
-  return changed;
+  return { changed, unhandled };
 }
 
 /**
@@ -237,8 +279,8 @@ function applyToCollection(
  * Handles the simple `<Type>.<id>` form. The synthetic-token-actor form
  * (`Scene.<sid>.Token.<tid>.Actor.<aid>`, used for unlinked tokens) is **not**
  * resolved: that actor is a per-token delta rather than a document in any cached
- * collection, so those broadcasts are dropped and the affected token actor stays
- * stale until `refresh_world_data`.
+ * collection, so those broadcasts require `refresh_world_data` and are reported
+ * as unhandled to the owning provider.
  */
 function resolveParent(
   worldData: WorldData,
@@ -278,35 +320,37 @@ function resolveParent(
 /**
  * Applies a validated broadcast to the cached world state, in place.
  *
- * @returns true if the cache changed; false when the broadcast targets something
- *   not cached (an unmodelled document type, an unknown parent, a synthetic
- *   token actor), in which case the cache is left untouched.
+ * Reports changes separately from unhandled data so partial batches preserve
+ * the historical boolean API without concealing a freshness gap.
  */
-export function applyDocumentBroadcast(
-  worldData: WorldData,
-  broadcast: DocumentBroadcast,
-): boolean {
+function applyBroadcast(worldData: WorldData, broadcast: DocumentBroadcast): BroadcastApplication {
   const { type, action, result, parentUuid } = broadcast;
   if (result.length === 0) {
-    return false;
+    return { changed: false, unhandled: false };
   }
 
   if (parentUuid) {
     const resolved = resolveParent(worldData, parentUuid);
     if (!resolved) {
-      return false;
+      // Unknown root types are not cached; an unresolved cached parent (also a
+      // synthetic token actor) means this snapshot may have missed a mutation.
+      const parentType = parentUuid.split('.')[0] ?? '';
+      return { changed: false, unhandled: Object.hasOwn(TOP_LEVEL_COLLECTIONS, parentType) };
     }
 
     const field = EMBEDDED_COLLECTIONS[resolved.parentType]?.[type];
     if (!field) {
-      return false;
+      return { changed: false, unhandled: true };
     }
 
     // The field is optional on several world types (an actor with no effects
     // omits `effects` entirely), so materialize it before a create.
     if (!Array.isArray(resolved.parent[field])) {
+      if (resolved.parent[field] !== undefined && resolved.parent[field] !== null) {
+        return { changed: false, unhandled: true };
+      }
       if (action !== 'create') {
-        return false;
+        return { changed: false, unhandled: action !== 'delete' };
       }
       resolved.parent[field] = [];
     }
@@ -320,15 +364,38 @@ export function applyDocumentBroadcast(
 
   const collectionKey = TOP_LEVEL_COLLECTIONS[type];
   if (!collectionKey) {
-    return false;
+    const embedded = Object.values(EMBEDDED_COLLECTIONS).some((types) =>
+      Object.hasOwn(types, type),
+    );
+    return { changed: false, unhandled: embedded };
   }
 
   const collection = worldData[collectionKey];
   if (!Array.isArray(collection)) {
-    return false;
+    return { changed: false, unhandled: true };
   }
 
   return applyToCollection(collection as Array<Record<string, unknown>>, action, result);
+}
+
+/**
+ * Applies an event and distinguishes irrelevant traffic from a cache gap.
+ * `unhandled` takes precedence when only part of a result could be applied.
+ */
+export function applyDocumentBroadcastWithStatus(
+  worldData: WorldData,
+  broadcast: DocumentBroadcast,
+): DocumentBroadcastStatus {
+  const result = applyBroadcast(worldData, broadcast);
+  return result.unhandled ? 'unhandled' : result.changed ? 'applied' : 'irrelevant';
+}
+
+/** Compatibility API: whether any cached document changed. */
+export function applyDocumentBroadcast(
+  worldData: WorldData,
+  broadcast: DocumentBroadcast,
+): boolean {
+  return applyBroadcast(worldData, broadcast).changed;
 }
 
 // ============================================================================

@@ -171,7 +171,7 @@ needs GM/owner permission. Set `FOUNDRY_WRITE_ENABLED=true` to enable them.
 - `apply_status_effect` — apply or remove a status condition (e.g. prone, stunned) on a token's actor
 - `update_actor_attributes` — patch an actor's `system` attributes (HP, currency, spell slots, …)
 - `create_actor_item` — add an inline item to an actor
-- `update_actor_item` — apply a JSON merge patch to an actor's item
+- `update_actor_item` — apply a Foundry recursive patch to an actor's item (null stays null; `-=field` removes a field)
 - `delete_actor_item` — remove an item from an actor
 - `create_journal_entry` — create a journal entry with one or more text pages
   (GM-only by default; pass `visibility` to let players read it)
@@ -180,8 +180,18 @@ needs GM/owner permission. Set `FOUNDRY_WRITE_ENABLED=true` to enable them.
 
 - `search_world` — case-insensitive **name** search across world actors, items, scenes and journals
 - `get_world_summary` — overview of the current world state
-- `refresh_world_data` — reload world data from FoundryVTT; needed after a dropped
-  connection, whose missed updates are never replayed into the cache
+- `refresh_world_data` — explicitly reload world data from FoundryVTT
+
+Connected tool and resource requests in Socket.IO or dual mode that need cached
+documents automatically refresh a stale snapshot after a write, missed connection
+updates, or an unhandled broadcast. A failed refresh fails that document request
+instead of returning stale success; local dice rolls, bridge-only reads and health
+diagnostics remain available. Direct synchronous client accessors still expose the
+cached snapshot and its freshness flag.
+
+If Combat creation succeeds but adding Combatants fails or has an unknown outcome,
+the error retains the created Combat ID. Inspect that encounter before manually
+retrying; the client does not automatically retry mutations or delete the encounter.
 
 ### Game Mechanics
 
