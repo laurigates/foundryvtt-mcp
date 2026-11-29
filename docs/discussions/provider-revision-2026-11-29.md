@@ -4,7 +4,7 @@
 
 Work continues on `feat/multiworld-provider-overhaul`, from
 `420aa7f7cb1d8a47b0de0b42261c259ce25f3f45`. The initial review/scope checkpoint is
-`2704e11473be0dfa210a78db17ce202b0f46df1b`. The completed runtime implementation is
+`2704e11473be0dfa210a78db17ce202b0f46df1b`. The MCP-side runtime implementation is
 `8fb4f82da3b8a49e7e4abad8bd35d161fa33d352` (74 source, test and generated-contract files). The owner requested implementation and
 verification before dividing the contribution into independent changes, with a
 commit at each completed milestone. No new pull request, review, reaction or
@@ -88,7 +88,7 @@ The first dependency attempt was denied before registry access was authorized.
 That block was resolved by the owner's later authorization; it is not an
 outstanding verification limitation.
 
-### Final validation
+### MCP/provider implementation validation
 
 The following checks were completed after the final runtime corrections:
 
@@ -115,6 +115,51 @@ The package smoke installs the actual tarball in a fresh temporary consumer, not
 just an import from this checkout. Its temporary consumer and tarball are cleaned
 up by the existing smoke script. No release was published.
 
+### Follow-up: preparing trustworthy live checks
+
+The subsequent milestone builds on `0e1129a` and keeps the work in the same
+branch. It adds an opt-in `providers-live` project that uses the production
+target parser, session manager and catalog. Every target needs an explicit
+world pin, and write-enabled configurations are rejected. Without opt-in the
+project skips explicitly; a configured failed connection, wrong world or
+unavailable requested read fails. It checks provider labels, world resources,
+provenance, repeated concurrent routing, visible snapshot/collection sharing,
+single-target aliases and closed-target isolation. Optional adapter read cases
+require actual implemented handlers. This does not establish document-ID
+collision, broadcast or native-mutation behavior in a real world.
+
+Startup and teardown retain ownership of pending connections. All closures are
+attempted and cleanup rejection remains a failure, including when a provider
+already reports disconnected. A connection finishing after teardown begins is
+also closed. Diagnostics withhold private configuration and response payloads.
+
+The existing native live tests now require explicit world-user credentials and
+respect the configured URL, including a native Node.js installation. Join
+preflight uses bounded requests and manual redirects; setup redirects are not
+accepted as world readiness. Mutation cases read back changes and attempt exact
+restoration in `finally`. Null combat values that cannot be restored through
+the public API produce an explicit skip before mutation. A failed cleanup is
+visible; an uncertain creation acknowledgement still cannot guarantee rollback.
+
+The optional Docker runner now preserves startup/test failure through teardown,
+reports teardown failure after otherwise successful tests, handles interruption
+and forwards project selection without a shell. Docker is not needed for the
+Node.js verification path.
+
+The follow-up passed `just qa`, including the new `check-types-live` gate:
+**1,361 Vitest tests in 77 files** and **646 Node package tests**. Coverage was
+**80.89% statements, 73.89% branches, 83.07% functions and 81.03% lines**, with
+thresholds unchanged. The 59 additional offline regressions cover the live
+harness, preflight, subprocess exit status and failed-mutation cleanup. Build
+and startup smoke passed. A fresh package install also passed legacy
+imports/declarations, six packaged integration checks (258 strict schemas and
+168 recipes) and installed-server startup; all 22 published file entries existed.
+The isolated `providers-live` command without opt-in
+reported **one skipped test**, as intended; this is not a live compatibility pass.
+
+See [Live verification](../guides/live-verification.md) for the exact configuration,
+commands and evidence boundaries.
+
 ## Actual runtime limits and local Foundry preparation
 
 The standard local bridge and ThreeHats do not currently implement the shipped
@@ -122,6 +167,22 @@ The standard local bridge and ThreeHats do not currently implement the shipped
 to their respective implemented contracts; package reads remain unavailable
 until matching handlers exist in a backend. Adapter mutation contracts remain
 reference/test assets, unavailable through the current compact MCP interface.
+
+This is an implementation gap as well as a live-verification gap. The repository
+has no installable companion `module.json`/entrypoint or implemented transport
+that registers those package operations inside Foundry. The manifests declare
+48 read names across all six variants (D&D5e 1/10, PF2e 1/10, Item Piles 13/13),
+each requiring its readiness probe; only variants matching the active world
+would apply. Their domain functions are partly reusable, but an allowlist alone
+does not install or expose them.
+
+In particular, generated bindings are script bodies with a top-level `return`,
+not directly importable browser modules. The PF2e generation-14 registry's legacy
+`get_actor_data` entry has a placeholder handler because its build uses the
+separate legacy script. Importing the registry mechanically into a companion
+would therefore be incorrect. A companion needs static exported functions,
+explicit legacy permission checks and a real bridge extension contract; it must
+not evaluate transported binding source or assume an undocumented bridge route.
 
 HTTP APIs without response identity use before/after world checks. A complete
 world switch and return between those probes remains undetectable. The local
@@ -133,22 +194,43 @@ A separate local checkout of `p4535992/foundryvtt-docker-compose-base-v1` was
 prepared without changing its tracked files or pushing anything. Compose template
 parity and configuration validation passed. The prepared single service binds
 only `127.0.0.1:30001`, matching the existing integration-test port. Secret files
-are private and ignored by Git; no actual Foundry license was provided or stored.
+are private and ignored by Git. The owner subsequently supplied a license, which
+is provisioned only in the private local configuration with restricted file
+permissions; it is not included in this repository or verification output.
 
-There is no usable Docker engine or daemon socket in this workspace. A local
-fallback launcher for the official Foundry Node distribution was prepared, using
-separate application/data directories, a loopback-only listener guard and private
-logs. Its guard was tested independently; Foundry itself was not started.
+There is no usable Docker engine or daemon socket in this workspace. The owner
+selected native Node.js and supplied the Foundry **13.351** and **14.371** Node
+archives. Both were extracted into private, separate application/data directories.
+The archive-declared engine ranges require Node `>=20.18.0 <23.0.0` for 13.351
+and `>=24.22.3 <25.0.0 || >=26.13.1 <27.0.0` for 14.371. The local launchers use
+**Node 22.23.5** and **Node 24.22.3**, respectively, and validate those ranges
+before launch. Docker is optional.
 
-A real Foundry test still requires the licensed official Node distribution ZIP
-or a temporary download URL and local activation, followed by a disposable world
-and the exact system/module versions. No live Foundry, bridge or ThreeHats test
-has been claimed. Keep all license values, signed download URLs, credentials,
-application archives and runtime data outside this repository and its logs.
+Both real Foundry processes were started, probed and stopped. `GET /api/status`
+returned HTTP 200 with the expected build and `active:false`; their license
+pages returned HTTP 200. Listeners were restricted to loopback and logs stayed
+private. Host network-interface enumeration is unavailable in this environment;
+the local preload omits address discovery on that specific host error. It does
+not modify application files or licensing checks. Server and probe processes
+were supervised together, with teardown after each probe.
+
+A configured `providers-live` run against the real, unlaunched 14.371 server
+failed at preflight as expected; it did not turn the reachable license/setup
+state into a successful or skipped world check. This is negative readiness
+evidence, not an authenticated-world test.
+
+Native activation remains pending. The supplied server code shows that EULA
+signing sends the license to Foundry's official signature service. The local-only
+license has not been submitted to that service. No world is launched, and the
+archives include no game system. Authenticated document round-trips, installed
+system/module behavior and live bridge/ThreeHats checks therefore remain pending.
+Keep license values, signatures, signed URLs, credentials, application archives
+and runtime data outside this repository and its logs.
 
 ## Remaining work after this revision
 
-1. Run the real native read/write round-trip in a disposable licensed world and
+1. Complete authorized native activation and prepare a disposable world with its
+   exact system/module versions, then run the real native read/write round-trip and
    record exact Foundry/system/module builds and outcomes.
 2. Verify the deployed local bridge and ThreeHats versions against real clients;
    fixture agreement is not live evidence.

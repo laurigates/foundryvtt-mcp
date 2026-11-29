@@ -1,0 +1,23 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true
+  },
+  "include": [
+    "tests/live/**/*.ts",
+    "tests/integration/global-setup.ts",
+    "tests/integration/setup.ts",
+    "tests/integration/auth.integration.test.ts",
+    "tests/integration/combat.integration.test.ts",
+    "tests/integration/mutations.integration.test.ts",
+    "tests/integration/tokens.integration.test.ts",
+    "src/__tests__/live-verification-config.test.ts",
+    "src/__tests__/live-verification-harness.test.ts",
+    "vitest.integration.config.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "dist"
+  ]
+}

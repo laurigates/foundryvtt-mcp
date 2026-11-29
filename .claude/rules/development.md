@@ -17,8 +17,8 @@ Use conventional commits: `feat:`, `fix:`, `chore:`, `docs:`, `refactor:`, `test
 
 This project uses **Bun** for dependency management (`bun.lock`) and **Just** for task recipes (`justfile`). Prefer Just for local/CI parity.
 
-- `just qa` — pre-commit gate: Biome lint, `tsc --noEmit` for `src/`, script typecheck via `tsconfig.scripts.json`, integration bindings and Vitest coverage.
-- `just check-types` / `just check-types-scripts` — standalone TypeScript checks.
+- `just qa` — pre-commit gate: Biome lint, TypeScript source/scripts/live-harness checks, integration bindings and Vitest coverage. The live-harness typecheck opens no connection.
+- `just check-types` / `just check-types-scripts` / `just check-types-live` — standalone TypeScript checks.
 - `just test` / `just test-coverage` — integration bindings followed by Vitest unit tests/coverage.
 - `just lint` / `just lint-fix` — Biome check (fix only when intended).
 - `just build` — compile TypeScript.

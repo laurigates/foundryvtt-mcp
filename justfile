@@ -82,15 +82,15 @@ test-coverage:
 test-connection:
     bun run test-connection
 
-# Run integration tests against an ALREADY-RUNNING :30001 container (needs .env.integration)
+# Run selected live tests against an already-running Node.js or container server
 [group: "test"]
 test-integration *args:
     bun run test:integration {{ args }}
 
 # Boot the ephemeral :30001 test container, run integration tests, tear it down (needs .env.integration)
 [group: "test"]
-test-integration-docker:
-    bun run test:integration:docker
+test-integration-docker *args:
+    bun run test:integration:docker {{ args }}
 
 # Exercise the packaged integration payloads without Foundry
 [group: "test"]
@@ -151,9 +151,14 @@ check-types:
 check-types-scripts:
     bunx tsc --noEmit -p tsconfig.scripts.json
 
+# Type-check live harnesses without opening any Foundry connection
+[group: "quality"]
+check-types-live:
+    bunx tsc --noEmit -p tsconfig.live.json
+
 # Run all quality checks (lint, types, tests)
 [group: "quality"]
-qa: lint check-types check-types-scripts test-coverage
+qa: lint check-types check-types-scripts check-types-live test-coverage
 
 ########## Documentation ##########
 

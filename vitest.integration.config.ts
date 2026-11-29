@@ -1,15 +1,11 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 
 /**
- * The live parity spec is its own project: it reads the shell's FOUNDRY_URL
- * (the harness on :30000), skips itself unless the whole parity environment is
- * set, and needs no global setup. The other specs wait for the test container
- * on :30001 in global-setup.ts, which Vitest runs only for a project with
- * selected files. So
- *
- *   FOUNDRY_URL=http://localhost:30000 bun run test:integration tests/integration/parity.integration.test.ts
- *
- * skips at once when no Foundry is up, instead of polling for 120 s and failing.
+ * Live tiers are separate projects. Only the legacy `live` project has the
+ * server-wait global setup. `parity` has its own opt-in environment, while
+ * `providers-live` uses exclusively FOUNDRY_LIVE_TARGETS_FILE/JSON and performs
+ * read-only session/catalog checks. Select --project providers-live to avoid
+ * the legacy mutation suite and its setup.
  */
 const PARITY_SPEC = 'tests/integration/parity.integration.test.ts';
 
@@ -30,6 +26,9 @@ export default defineConfig({
       NODE_ENV: 'test',
       LOG_LEVEL: 'error',
     },
+    // Backend logs can contain response bodies. The provider suite reports only
+    // sanitized harness errors and identity/version annotations.
+    onConsoleLog: (_log, _type, entity) => entity?.project.name !== 'providers-live',
     // Inline projects inherit the options above (`extends` defaults to true
     // since Vitest 5); a root-level globalSetup would run for every project.
     projects: [
@@ -38,7 +37,7 @@ export default defineConfig({
           name: 'live',
           include: ['tests/integration/**/*.test.ts'],
           exclude: [...configDefaults.exclude, PARITY_SPEC],
-          env: { FOUNDRY_URL: 'http://localhost:30001' },
+          env: { FOUNDRY_URL: process.env.FOUNDRY_URL || 'http://localhost:30001' },
           globalSetup: ['tests/integration/global-setup.ts'],
         },
       },
@@ -46,6 +45,16 @@ export default defineConfig({
         test: {
           name: 'parity',
           include: [PARITY_SPEC],
+        },
+      },
+      {
+        test: {
+          name: 'providers-live',
+          include: ['tests/live/**/*.live.test.ts'],
+          setupFiles: ['tests/live/initialize.ts'],
+          isolate: true,
+          testTimeout: 120000,
+          sequence: { shuffle: false },
         },
       },
     ],

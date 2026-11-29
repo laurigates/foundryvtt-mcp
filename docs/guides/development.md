@@ -190,7 +190,7 @@ is not evidence that upstream has no releases.
 | `src/config/` | Environment migration, explicit target schemas, credentials and routing IDs |
 | `src/foundry/` | Authentication, data types and generic cache/search helpers |
 | `src/tools/definitions.ts`, `router.ts`, `handlers/` | Static core contracts, dispatch and provider-independent handlers |
-| `tests/integration/`, `tests/e2e/` | Live integration and browser test tiers |
+| `tests/integration/`, `tests/live/`, `tests/e2e/` | Native live tests, opt-in provider/catalog checks and browser test tiers |
 
 `src/foundry/client.ts` is a **compatibility re-export**, not the application's shared client. New handlers accept `FoundryCore` from `src/providers/types.ts`. A `FoundrySession` owns one provider, cache, integration manager, generation/identity guards, write settings and pending operations. Different targets may run concurrently; work within a target is serialized.
 
@@ -285,7 +285,7 @@ The detailed manifest and binding contract is in [Writing integrations](writing-
 
 ```bash
 bun install --frozen-lockfile
-just qa                    # Biome, src/ + scripts/ TypeScript, bindings, Vitest coverage
+just qa                    # Biome, source/scripts/live TypeScript, bindings, Vitest coverage
 just build                 # TypeScript -> dist/
 bun run smoke              # Installed entry point startup
 bun run smoke:dotenv       # dotenv load order
@@ -299,11 +299,14 @@ just docs-check            # TypeDoc check
 just antipatterns          # ast-grep scan
 ```
 
-You may run narrower checks while iterating (`just test`, `just check-types`, `just check-types-scripts`, `just lint`). Before committing, run `just qa` and the relevant build/smoke checks. The regular GitHub test workflow also runs build, script typecheck, Vitest, startup/dotenv/package smoke tests and Biome; not all integration gates are part of that workflow.
+You may run narrower checks while iterating (`just test`, `just check-types`, `just check-types-scripts`, `just check-types-live`, `just lint`). The live typecheck uses `tsconfig.live.json` without opening a Foundry connection. Before committing, run `just qa` and the relevant build/smoke checks. The regular GitHub test workflow also runs build, script typecheck, Vitest, startup/dotenv/package smoke tests and Biome; not all integration gates are part of that workflow.
 
 ### Live tests and evidence boundaries
 
-- `bun run test:integration` exercises `tests/integration/**` against an already running Foundry world, normally on port `30001`. `just test-integration-docker` manages the test container; it needs a local `.env.integration` with the requisite credentials/license. Do not point destructive tests at a production world.
+- `bun run test:integration --project providers-live` exercises explicitly configured read-only targets through `FoundrySessionManager` and `ToolCatalog`. It requires a world pin per target and uses separate `FOUNDRY_LIVE_TARGETS_*` opt-in configuration. With no opt-in it reports a skip; a configured but unavailable target or named read fails. See [Live provider verification](live-verification.md).
+- `bun run test:integration --project live` exercises the native authentication/read/write tests against an already running, disposable Foundry world. Set `FOUNDRY_URL` (default port `30001`) and explicit world-user credentials. The server can run directly with Node.js; Docker is optional. These tests attempt restoration in `finally`, verify writes and restores by reading back, and report cleanup failures. An uncertain creation acknowledgement still cannot guarantee rollback.
+- `just test-integration-docker --project live` manages the optional test container and forwards the selected project. It needs a local `.env.integration` with the requisite credentials/license. Startup/test failure status survives teardown, and a teardown failure also fails an otherwise successful run. Do not point mutation tests at a production world.
+- An unqualified `bun run test:integration` selects all projects, including native mutation tests. Select `providers-live` explicitly for the read-only pass.
 - `just test-e2e` runs Playwright; it requires the matching browser/runtime setup.
 - `bun run smoke:integrations` tests local package/contract loading, **not** real upstream D&D 5e, PF2e or Item Piles compatibility.
 - A successful package smoke test validates shipped assets and runtime paths; it does not substitute for an external Foundry/relay integration test.
