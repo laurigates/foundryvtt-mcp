@@ -1,5 +1,68 @@
 # Changelog
 
+## [1.7.2](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.7.1...foundryvtt-mcp-v1.7.2) (2026-11-28)
+
+
+### Bug Fixes
+
+* **tools:** bound search limits to the bridge's 1..100 ([#352](https://github.com/laurigates/foundryvtt-mcp/issues/352)) ([8359667](https://github.com/laurigates/foundryvtt-mcp/commit/835966745fdd312175cf2c49705e229533de99b9))
+
+## [1.7.1](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.7.0...foundryvtt-mcp-v1.7.1) (2026-11-26)
+
+
+### Bug Fixes
+
+* **diagnostics:** point at the released REST bridge manifest ([#345](https://github.com/laurigates/foundryvtt-mcp/issues/345)) ([2f1181e](https://github.com/laurigates/foundryvtt-mcp/commit/2f1181eb53f46e073d805b1487e8bdc224072548))
+
+## [1.7.0](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.6.3...foundryvtt-mcp-v1.7.0) (2026-11-24)
+
+
+### Features
+
+* **transport:** dual mode, Socket.IO primary with optional REST bridge augment ([#330](https://github.com/laurigates/foundryvtt-mcp/issues/330)) ([72c0208](https://github.com/laurigates/foundryvtt-mcp/commit/72c0208d8e16236f4e988d97cce3394a4c083e77))
+
+## [1.6.3](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.6.2...foundryvtt-mcp-v1.6.3) (2026-11-24)
+
+
+### Bug Fixes
+
+* **combat:** keep AC 0 when initializing combatants ([#320](https://github.com/laurigates/foundryvtt-mcp/issues/320)) ([78ab744](https://github.com/laurigates/foundryvtt-mcp/commit/78ab744fc526a52fed5ec730fdc180175d1c4a70)), closes [#292](https://github.com/laurigates/foundryvtt-mcp/issues/292)
+* **config:** reject numeric env vars with trailing junk or decimals ([#314](https://github.com/laurigates/foundryvtt-mcp/issues/314)) ([4f1e1e1](https://github.com/laurigates/foundryvtt-mcp/commit/4f1e1e17ca0a450a8542420a017530e8d1fb857d)), closes [#293](https://github.com/laurigates/foundryvtt-mcp/issues/293)
+* **diagnostics:** report a rejected FOUNDRY_API_KEY as an authentication failure ([#316](https://github.com/laurigates/foundryvtt-mcp/issues/316)) ([9e1a5b0](https://github.com/laurigates/foundryvtt-mcp/commit/9e1a5b0240f39bf2a99b4bfd687ed2285600e3c8)), closes [#301](https://github.com/laurigates/foundryvtt-mcp/issues/301)
+* **search:** treat header/footer/nav/aside/main as block tags in search_world ([#313](https://github.com/laurigates/foundryvtt-mcp/issues/313)) ([4ba8d30](https://github.com/laurigates/foundryvtt-mcp/commit/4ba8d3029b4b660719d3732ff97199c189cf92e1)), closes [#302](https://github.com/laurigates/foundryvtt-mcp/issues/302)
+* **socket:** handle the v14 side-effect ack and modifyDocumentBatch broadcast ([#326](https://github.com/laurigates/foundryvtt-mcp/issues/326)) ([81452f9](https://github.com/laurigates/foundryvtt-mcp/commit/81452f992f4edd450f9c1566ab3f6f9defc31a4d)), closes [#232](https://github.com/laurigates/foundryvtt-mcp/issues/232)
+
+## [1.6.2](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.6.1...foundryvtt-mcp-v1.6.2) (2026-11-23)
+
+
+### Bug Fixes
+
+* **actors:** compute ability modifiers and level from dnd5e source data ([#309](https://github.com/laurigates/foundryvtt-mcp/issues/309)) ([8ecbdbc](https://github.com/laurigates/foundryvtt-mcp/commit/8ecbdbced98a70bad5fc560623321f9dbc7d4ba0)), closes [#308](https://github.com/laurigates/foundryvtt-mcp/issues/308)
+
+## [1.6.1](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.6.0...foundryvtt-mcp-v1.6.1) (2026-11-23)
+
+
+### Bug Fixes
+
+* **auth:** send Origin header on POST /join for Foundry 14.369 ([#306](https://github.com/laurigates/foundryvtt-mcp/issues/306)) ([add53ef](https://github.com/laurigates/foundryvtt-mcp/commit/add53ef6a2373619820900434eff4c561a279b03)), closes [#305](https://github.com/laurigates/foundryvtt-mcp/issues/305)
+
+## [1.6.0](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.5.5...foundryvtt-mcp-v1.6.0) (2026-11-22)
+
+
+### Features
+
+* extend search_world with full-text search across world documents ([#287](https://github.com/laurigates/foundryvtt-mcp/issues/287)) ([7c2a875](https://github.com/laurigates/foundryvtt-mcp/commit/7c2a8752e85c0073dccff6f5d43b56802da31431))
+
+
+### Bug Fixes
+
+* **config:** reject a cache maxSize below 1 ([#272](https://github.com/laurigates/foundryvtt-mcp/issues/272)) ([b640df0](https://github.com/laurigates/foundryvtt-mcp/commit/b640df06935580b074904ec69353b5d99cb7b4a8)), closes [#267](https://github.com/laurigates/foundryvtt-mcp/issues/267)
+* **diagnostics:** fail the REST-mode dice check on a local fallback roll ([#274](https://github.com/laurigates/foundryvtt-mcp/issues/274)) ([22225d9](https://github.com/laurigates/foundryvtt-mcp/commit/22225d96ff7e3b43e0d7a818a774e1f8291141b0)), closes [#265](https://github.com/laurigates/foundryvtt-mcp/issues/265)
+* filter MCP tools by transport and write availability ([#290](https://github.com/laurigates/foundryvtt-mcp/issues/290)) ([2be9f21](https://github.com/laurigates/foundryvtt-mcp/commit/2be9f21f188e3e073803964fc637831a9311c488))
+* preserve zero HP and numeric actor stats in MCP responses ([#289](https://github.com/laurigates/foundryvtt-mcp/issues/289)) ([8dff4bc](https://github.com/laurigates/foundryvtt-mcp/commit/8dff4bc4850d43a6f49ea57b6cd72b46897f10ce))
+* prevent false positives in REST API connection tests ([#288](https://github.com/laurigates/foundryvtt-mcp/issues/288)) ([fd3dede](https://github.com/laurigates/foundryvtt-mcp/commit/fd3dede9acb1c548086f0ba312f53ce975f566af))
+* **scripts:** read searchActors() result shape and type-check scripts/ ([#273](https://github.com/laurigates/foundryvtt-mcp/issues/273)) ([8238503](https://github.com/laurigates/foundryvtt-mcp/commit/823850309144015f9a2629dec95a89615a2a2071)), closes [#266](https://github.com/laurigates/foundryvtt-mcp/issues/266)
+
 ## [1.5.5](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.5.4...foundryvtt-mcp-v1.5.5) (2026-11-18)
 
 
