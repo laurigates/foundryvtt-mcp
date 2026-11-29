@@ -6,9 +6,10 @@ import { CORE_TOOL_CAPABILITIES, ToolCapabilityRegistry } from '../foundry/capab
 import type { TransportMode } from '../foundry/transport.js';
 import { createContractAjv } from '../integrations/ajv.js';
 import type { IntegrationTool } from '../integrations/types.js';
+import { ConfirmedCreations } from '../providers/operation-context.js';
 import type { FoundryProvider, ProviderConfig } from '../providers/types.js';
 import type { FoundrySession, FoundrySessionManager } from '../sessions/index.js';
-import type { SessionContext } from '../sessions/session.js';
+import { annotateConfirmedCreations, type SessionContext } from '../sessions/session.js';
 import { redactConfiguredSecrets } from '../utils/redaction.js';
 import { checkToolAvailability } from './availability.js';
 import type { ToolResult } from './base.js';
@@ -491,6 +492,7 @@ export class ToolCatalog {
         );
       }
       this.validate(definition.inputSchema, parameters);
+      const confirmedCreations = new ConfirmedCreations();
       try {
         if (name === 'refresh_world_data') {
           context = await session.refreshWithContext();
@@ -523,12 +525,12 @@ export class ToolCatalog {
               session.diagnosticsClient,
               session.diagnosticSystem,
             ),
-          { write: isWriteTool(name), refreshCache: true },
+          { write: isWriteTool(name), refreshCache: true, confirmedCreations },
         );
         session.assertContextCurrent(context, isWriteTool(name));
         return this.attribute(context, result, name);
       } catch (error) {
-        return this.executionError(context, error);
+        return this.executionError(context, annotateConfirmedCreations(error, confirmedCreations));
       }
     }
 

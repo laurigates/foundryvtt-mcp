@@ -5,7 +5,9 @@ export type ProviderErrorCode =
   | 'identity_mismatch'
   | 'invalid_response'
   | 'execution_rejected'
+  | 'partial_failure'
   | 'outcome_unknown'
+  | 'snapshot_busy'
   | 'session_changed';
 
 /** A transport failure after dispatch is distinct from a confirmed rejection. */

@@ -85,7 +85,11 @@ async function nativeSession(
 ) {
   const transport = {
     holdAcknowledgements: false,
+    holdWorldAcknowledgements: false,
     pending: [] as Array<() => void>,
+    pendingWorld: [] as Array<() => void>,
+    beforeWorldAcknowledgement: undefined as (() => void) | undefined,
+    broadcast: (_payload: unknown) => {},
     worldRequests: 0,
     writes: [] as MutationRequest[],
   };
@@ -96,6 +100,7 @@ async function nativeSession(
         listener(...args);
       }
     };
+    transport.broadcast = (payload) => fire('modifyDocument', payload);
     const socket = {
       connected: true,
       on(event: string, listener: (...args: unknown[]) => void) {
@@ -127,9 +132,15 @@ async function nativeSession(
           }
           // Every snapshot is independent of the simulated server's data.
           const snapshot = structuredClone(world);
-          queueMicrotask(() => {
+          const reply = () => {
+            transport.beforeWorldAcknowledgement?.();
             acknowledge(snapshot);
-          });
+          };
+          if (transport.holdWorldAcknowledgements) {
+            transport.pendingWorld.push(reply);
+          } else {
+            queueMicrotask(reply);
+          }
         } else if (event === 'modifyDocument') {
           const request = args[0] as MutationRequest;
           const acknowledge = args[1];
@@ -194,6 +205,79 @@ function actorResponder(world: ReturnType<typeof initialWorld>, request: Mutatio
 }
 
 describe('native acknowledgement without broadcast echo', () => {
+  it('invalidates a pending snapshot inside the write acknowledgement before async continuations', async () => {
+    const world = initialWorld();
+    const { provider, catalog, transport } = await nativeSession(world, (request) =>
+      actorResponder(world, request),
+    );
+    transport.holdWorldAcknowledgements = true;
+    transport.holdAcknowledgements = true;
+    const refresh = provider.refreshWorldData();
+    const write = catalog.call('update_actor_attributes', {
+      actorId: ACTOR_ID,
+      patch: { 'attributes.hp.value': 6 },
+    });
+    await vi.waitFor(() => expect(transport.pending).toHaveLength(1));
+    expect(transport.pendingWorld).toHaveLength(1);
+
+    // No await between these replies: the write continuation cannot hide a
+    // stale snapshot accepted in the acknowledgement-to-continuation window.
+    transport.pending.shift()?.();
+    transport.pendingWorld.shift()?.();
+    expect(provider.isWorldDataStale()).toBe(true);
+    transport.holdWorldAcknowledgements = false;
+
+    expect((await write).isError).not.toBe(true);
+    await refresh;
+    expect(provider.getRawActor(ACTOR_ID)?.system).toMatchObject({
+      attributes: { hp: { value: 6 } },
+    });
+    expect(provider.isWorldDataStale()).toBe(false);
+    expect(transport.worldRequests).toBe(3);
+    expect(transport.writes).toHaveLength(1);
+  });
+
+  it('recovers with the next ordinary catalog read after snapshots stay busy without reconnecting', async () => {
+    const world = initialWorld();
+    const { provider, manager, catalog, transport } = await nativeSession(world, (request) =>
+      actorResponder(world, request),
+    );
+    const write = await catalog.call('update_actor_attributes', {
+      actorId: ACTOR_ID,
+      patch: { 'attributes.hp.value': 6 },
+    });
+    expect(write.isError).not.toBe(true);
+    transport.beforeWorldAcknowledgement = () => {
+      const actor = world.actors[0];
+      if (!actor) {
+        throw new Error('Missing fixture actor');
+      }
+      actor.system.attributes.hp.value++;
+      transport.broadcast({
+        type: 'Actor',
+        action: 'update',
+        result: [{ _id: ACTOR_ID, system: structuredClone(actor.system) }],
+      });
+    };
+    const busy = await catalog.call('get_actor_details', { actorId: ACTOR_ID });
+    expect(busy.isError).toBe(true);
+    expect(JSON.stringify(busy.content)).toContain('snapshot_busy');
+    expect(provider.isWorldDataStale()).toBe(true);
+    expect(provider.isConnected()).toBe(true);
+    expect(manager.resolve().state).toBe('ready');
+    expect(transport.worldRequests).toBe(5);
+
+    transport.beforeWorldAcknowledgement = undefined;
+    const recovered = await catalog.call('get_actor_details', { actorId: ACTOR_ID });
+    expect(recovered.isError).not.toBe(true);
+    expect(JSON.stringify(recovered.content)).toContain('10/10');
+    expect(provider.isWorldDataStale()).toBe(false);
+    expect(manager.resolve().state).toBe('ready');
+    expect(transport.worldRequests).toBe(6);
+    expect(vi.mocked(io)).toHaveBeenCalledTimes(1);
+    expect(transport.writes).toHaveLength(1);
+  });
+
   it('refreshes a normal catalog read after a successful write without an explicit refresh tool', async () => {
     const world = initialWorld();
     const { provider, catalog, transport } = await nativeSession(world, (request) =>

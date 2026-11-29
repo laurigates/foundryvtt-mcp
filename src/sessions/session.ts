@@ -1,8 +1,11 @@
+import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { legacyConfigForTarget, type TargetConfig } from '../config/targets.js';
 import { DiagnosticsClient } from '../diagnostics/client.js';
 import { IntegrationManager, type IntegrationManagerOptions } from '../integrations/manager.js';
+import { ProviderError } from '../providers/errors.js';
 import {
   assertOperationCurrent,
+  type ConfirmedCreations,
   ProviderOperationContext,
   trackOperation,
   withOperationContext,
@@ -27,10 +30,45 @@ export class SessionError extends Error {
   constructor(
     public readonly code: string,
     message: string,
+    options?: ErrorOptions,
   ) {
-    super(message);
+    super(message, options);
     this.name = 'SessionError';
   }
+}
+
+/** Preserve error contracts without mutating an exception reused by another call. */
+export function annotateConfirmedCreations(error: unknown, confirmed: ConfirmedCreations): unknown {
+  const references = confirmed.list();
+  if (references.length === 0 || confirmed.wasAnnotated(error)) {
+    return error;
+  }
+  const originalMessage = error instanceof Error ? error.message : 'Operation failed';
+  const message = `${originalMessage} Confirmed created documents: ${references.join(', ')}.`;
+  let annotated: Error;
+  if (error instanceof ProviderError) {
+    annotated = new ProviderError(error.code, message, { cause: error });
+  } else if (error instanceof SessionError) {
+    annotated = new SessionError(error.code, message, { cause: error });
+  } else if (error instanceof McpError) {
+    const prefix = `MCP error ${error.code}: `;
+    annotated = new McpError(
+      error.code,
+      message.startsWith(prefix) ? message.slice(prefix.length) : message,
+      error.data,
+    );
+  } else {
+    annotated = new Error(message, { cause: error });
+    if (
+      error instanceof Error &&
+      'code' in error &&
+      (typeof error.code === 'string' || typeof error.code === 'number')
+    ) {
+      Object.defineProperty(annotated, 'code', { value: error.code });
+    }
+  }
+  confirmed.markAnnotated(annotated);
+  return annotated;
 }
 
 export interface SessionOptions {
@@ -251,7 +289,11 @@ export class FoundrySession {
   /** The callback is bound to this target for its entire lifetime. No retry or fallback is performed. */
   async run<T>(
     operation: (provider: FoundryProvider) => Promise<T> | T,
-    options: { write?: boolean; refreshCache?: boolean } = {},
+    options: {
+      write?: boolean;
+      refreshCache?: boolean;
+      confirmedCreations?: ConfirmedCreations;
+    } = {},
   ): Promise<T> {
     this.requireReady();
     if (options.write && !this.config.writeEnabled) {
@@ -263,7 +305,7 @@ export class FoundrySession {
     const context = new ProviderOperationContext(() => {
       this.requireCurrent(generation, providerGeneration, false);
       this.requireReady();
-    });
+    }, options.confirmedCreations);
     const work = this.dispatch.then(() =>
       withOperationContext(context, async () => {
         // Work submitted before a reconnect must never migrate into the new session.
@@ -303,7 +345,9 @@ export class FoundrySession {
       await context.drain();
     };
     this.dispatch = work.then(settle, settle);
-    return result;
+    return result.catch((error: unknown) => {
+      throw annotateConfirmedCreations(error, context.confirmedCreations);
+    });
   }
 
   close(): Promise<void> {

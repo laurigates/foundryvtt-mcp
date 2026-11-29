@@ -188,6 +188,158 @@ describe('native world acknowledgement contract', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('discards a delayed snapshot after a newer broadcast and retries before publishing it', async () => {
+    const { client, socket, responses, acknowledgements, fire } = await connected();
+    const recentActor = { _id: 'actor-a', name: 'Recent actor', type: 'character' };
+    const result = outcome(client.refreshWorldData());
+    const staleAcknowledgement = acknowledgements.at(-1);
+    fire('modifyDocument', { type: 'Actor', action: 'create', result: [recentActor] });
+    staleAcknowledgement?.(snapshot('Older snapshot'));
+    await Promise.resolve();
+
+    expect(client.getWorldData()?.actors).toEqual([recentActor]);
+    expect(client.isWorldDataStale()).toBe(true);
+    responses.push({ ...snapshot('Current snapshot'), actors: [recentActor] });
+    await vi.advanceTimersByTimeAsync(25);
+
+    expect(await result).toBeUndefined();
+    expect(client.getWorldData()?.world.title).toBe('Current snapshot');
+    expect(client.getWorldData()?.actors).toEqual([recentActor]);
+    expect(client.isWorldDataStale()).toBe(false);
+    expect(socket.emit).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps a broadcast delivered after the acknowledgement but before its promise continuation', async () => {
+    const { client, acknowledgements, fire } = await connected();
+    const result = outcome(client.refreshWorldData());
+    acknowledgements.at(-1)?.(snapshot('Acknowledged snapshot'));
+    const recentActor = { _id: 'actor-a', name: 'Recent actor', type: 'character' };
+    fire('modifyDocument', { type: 'Actor', action: 'create', result: [recentActor] });
+
+    expect(await result).toBeUndefined();
+    expect(client.getWorldData()?.actors).toEqual([recentActor]);
+    expect(client.isWorldDataStale()).toBe(false);
+  });
+
+  it('bounds conflicting snapshots to three retries and keeps the connected cache stale', async () => {
+    const { client, socket, acknowledgements, fire } = await connected();
+    const result = outcome(client.refreshWorldData());
+    for (let attempt = 0; attempt < 4; attempt++) {
+      fire('modifyDocument', {
+        type: 'Actor',
+        action: 'create',
+        result: [{ _id: `actor-${attempt}`, name: `Recent ${attempt}`, type: 'character' }],
+      });
+      acknowledgements.at(-1)?.(snapshot(`Older ${attempt}`));
+      if (attempt < 3) {
+        await vi.advanceTimersByTimeAsync(10);
+      }
+    }
+
+    expect(await result).toMatchObject({
+      code: 'snapshot_busy',
+      message: expect.stringContaining('retry the read'),
+    });
+    expect(client.getWorldData()?.actors).toHaveLength(4);
+    expect(client.isWorldDataStale()).toBe(true);
+    expect(client.isConnected()).toBe(true);
+    expect(socket.emit).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(socket.emit).toHaveBeenCalledTimes(4);
+  });
+
+  it('does not extend the original deadline to retry a conflicting snapshot', async () => {
+    const { client, socket, acknowledgements, fire } = await connected();
+    const result = outcome(client.refreshWorldData());
+    await vi.advanceTimersByTimeAsync(95);
+    fire('modifyDocument', {
+      type: 'Actor',
+      action: 'create',
+      result: [{ _id: 'actor-a', name: 'Recent actor', type: 'character' }],
+    });
+    acknowledgements.at(-1)?.(snapshot('Older snapshot'));
+    await vi.advanceTimersByTimeAsync(5);
+
+    expect(await result).toMatchObject({ code: 'snapshot_busy' });
+    expect(client.getWorldData()?.actors).toHaveLength(1);
+    expect(client.isWorldDataStale()).toBe(true);
+    expect(socket.emit).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('does not let an older parallel refresh replace an already accepted snapshot', async () => {
+    const { client, socket, responses, acknowledgements } = await connected();
+    const older = outcome(client.refreshWorldData());
+    const olderAcknowledgement = acknowledgements.at(-1);
+    const newer = outcome(client.refreshWorldData());
+    acknowledgements.at(-1)?.(snapshot('Newer snapshot'));
+    expect(await newer).toBeUndefined();
+    olderAcknowledgement?.(snapshot('Older snapshot'));
+    expect(client.getWorldData()?.world.title).toBe('Newer snapshot');
+    responses.push(snapshot('Current snapshot'));
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(await older).toBeUndefined();
+    expect(client.getWorldData()?.world.title).toBe('Current snapshot');
+    expect(client.isWorldDataStale()).toBe(false);
+    expect(socket.emit).toHaveBeenCalledTimes(3);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('retries after a presence change but accepts unchanged presence events during the retry', async () => {
+    const { client, socket, acknowledgements, fire } = await connected();
+    const result = outcome(client.refreshWorldData());
+    fire('userActivity', 'user-b', { active: true });
+    acknowledgements.at(-1)?.(snapshot('Before presence change'));
+    expect(client.getWorldData()?.activeUsers).toEqual(['user-b']);
+    expect(client.isWorldDataStale()).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+    fire('userActivity', 'user-b', { active: true });
+    acknowledgements.at(-1)?.({ ...snapshot('Current presence'), activeUsers: ['user-b'] });
+
+    expect(await result).toBeUndefined();
+    expect(client.getWorldData()?.activeUsers).toEqual(['user-b']);
+    expect(client.isWorldDataStale()).toBe(false);
+    expect(socket.emit).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('retries after an unhandled broadcast without retrying for rejected document traffic', async () => {
+    const { client, socket, acknowledgements, fire } = await connected();
+    const result = outcome(client.refreshWorldData());
+    fire('modifyDocument', { unrecognized: true });
+    acknowledgements.at(-1)?.(snapshot('Before unhandled change'));
+    expect(client.getWorldData()?.world.title).toBe('Initial world');
+    expect(client.isWorldDataStale()).toBe(true);
+    await vi.advanceTimersByTimeAsync(10);
+    fire('modifyDocument', { error: { message: 'Operation rejected' } });
+    acknowledgements.at(-1)?.(snapshot('Current snapshot'));
+
+    expect(await result).toBeUndefined();
+    expect(client.getWorldData()?.world.title).toBe('Current snapshot');
+    expect(client.isWorldDataStale()).toBe(false);
+    expect(socket.emit).toHaveBeenCalledTimes(2);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('cancels a conflict retry when its caller operation expires', async () => {
+    const { client, socket, acknowledgements, fire } = await connected();
+    const context = new ProviderOperationContext(() => {});
+    const result = outcome(withOperationContext(context, () => client.refreshWorldData()));
+    fire('modifyDocument', { unrecognized: true });
+    acknowledgements.at(-1)?.(snapshot('Older snapshot'));
+    context.finish();
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(await result).toMatchObject({ code: 'session_changed' });
+    expect(client.getWorldData()?.world.title).toBe('Initial world');
+    expect(client.isWorldDataStale()).toBe(true);
+    expect(socket.emit).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   for (const phase of ['startup', 'refresh'] as const) {
     it(`${phase} retries remain inside one total request timeout`, async () => {
       const retries = Array.from({ length: 8 }, () => ({ retryAfter: 20 }));
