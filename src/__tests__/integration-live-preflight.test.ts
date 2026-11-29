@@ -33,6 +33,49 @@ describe('live test preconditions without network', () => {
     });
   });
 
+  it.each([1, 30000])('accepts a positive integer timeout of %s milliseconds', (timeout) => {
+    expect(
+      liveConfiguration({
+        FOUNDRY_USERNAME: 'fixture-user',
+        FOUNDRY_PASSWORD: 'fixture-password',
+        FOUNDRY_TIMEOUT: String(timeout),
+      }).timeout,
+    ).toBe(timeout);
+  });
+
+  it.each(['', '0', '-1', '1.5', '3e4', ' 30000 ', '30000ms', 'Infinity', '9007199254740993'])(
+    'rejects an invalid live timeout: %j',
+    (timeout) => {
+      expect(() =>
+        liveConfiguration({
+          FOUNDRY_USERNAME: 'fixture-user',
+          FOUNDRY_PASSWORD: 'fixture-password',
+          FOUNDRY_TIMEOUT: timeout,
+        }),
+      ).toThrow('FOUNDRY_TIMEOUT to be a positive integer in milliseconds');
+    },
+  );
+
+  it('does not include invalid timeout input in the validation error', () => {
+    const sentinel = 'private-timeout-sentinel';
+    let caught: unknown;
+    try {
+      liveConfiguration({
+        FOUNDRY_USERNAME: 'fixture-user',
+        FOUNDRY_PASSWORD: 'fixture-password',
+        FOUNDRY_TIMEOUT: sentinel,
+      });
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(Error);
+    expect(String(caught)).toContain('FOUNDRY_TIMEOUT');
+    expect(String(caught)).not.toContain(sentinel);
+    expect(JSON.stringify(caught)).not.toContain(sentinel);
+    expect(caught).not.toHaveProperty('input');
+    expect(caught).not.toHaveProperty('cause');
+  });
+
   it.each([
     ['http://user:private@localhost', 'without credentials'],
     ['http://localhost/?token=private', 'without credentials'],
@@ -136,6 +179,7 @@ describe('live test preconditions without network', () => {
       vi.stubEnv('FOUNDRY_USER_ID', 'fixture-user-id');
       vi.stubEnv('FOUNDRY_PASSWORD', 'fixture-password');
       vi.stubEnv('FOUNDRY_SOCKET_PATH', undefined);
+      vi.stubEnv('FOUNDRY_TIMEOUT', '30000');
       const connect = vi.fn().mockRejectedValue(new Error('Fixture connect failed'));
       const disconnect = cleanupFails
         ? vi.fn().mockRejectedValue(new Error('Fixture disconnect failed'))
@@ -157,6 +201,10 @@ describe('live test preconditions without network', () => {
       expect(seen[0]).not.toHaveProperty('userId');
       createTestClient({ userId: 'direct-fixture-id' });
       expect(seen[1]).not.toHaveProperty('username');
+      expect(seen).toEqual([
+        expect.objectContaining({ timeout: 30000 }),
+        expect.objectContaining({ timeout: 30000 }),
+      ]);
       await expect(createConnectedClient()).rejects.toThrow(
         cleanupFails ? 'Live connection and its cleanup both failed' : 'Fixture connect failed',
       );

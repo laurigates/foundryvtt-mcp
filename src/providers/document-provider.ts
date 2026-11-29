@@ -32,6 +32,7 @@ import { resolveTransportPlan, type TransportMode } from '../foundry/transport.j
 import type {
   ActorAttributeUpdateResult,
   ActorItemCreateSource,
+  ActorItemUpdateResult,
   ActorSearchResult,
   CompendiumSearchResult,
   DiceRoll,
@@ -62,7 +63,11 @@ import {
 import { searchWorldDocuments, type WorldSearchResults } from '../foundry/world-search.js';
 import { logger } from '../utils/logger.js';
 import { ProviderError } from './errors.js';
-import { assertOperationCurrent, trackOperation } from './operation-context.js';
+import {
+  assertOperationCurrent,
+  captureOperationContext,
+  trackOperation,
+} from './operation-context.js';
 import {
   projectActor,
   projectItem,
@@ -302,6 +307,18 @@ function requireWorldIdentity(snapshot: unknown): string {
     throw new ProviderError('invalid_response', 'The world snapshot did not identify a world');
   }
   return snapshot.world.id;
+}
+
+/** v14 can defer a world acknowledgement while its snapshot queue is busy. */
+function worldRetryDelay(snapshot: unknown): number | undefined {
+  if (!isRecord(snapshot) || !Object.hasOwn(snapshot, 'retryAfter')) {
+    return undefined;
+  }
+  const delay = snapshot.retryAfter;
+  if (typeof delay !== 'number' || !Number.isFinite(delay) || delay <= 0) {
+    throw new ProviderError('invalid_response', 'The world response had an invalid retry delay');
+  }
+  return Math.ceil(delay);
 }
 
 /**
@@ -959,6 +976,7 @@ export class DocumentProvider implements FoundryProvider {
   private connectAndLoadWorld(session: string): Promise<WorldData> {
     this.detachSocket();
     const epoch = this.generation;
+    const operationContext = captureOperationContext();
     return new Promise((resolve, reject) => {
       const socket = io(
         socketOrigin(this.config.baseUrl),
@@ -966,8 +984,13 @@ export class DocumentProvider implements FoundryProvider {
       );
       this.socket = socket;
       let settled = false;
+      let requested = false;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      const timeoutMs = this.config.timeout ?? 15000;
+      const deadline = Date.now() + timeoutMs;
       const cleanup = () => {
         clearTimeout(timeout);
+        clearTimeout(retryTimer);
         socket.off('session', onSession);
         socket.off('connect_error', onConnectError);
         this.pendingSocketRequests.delete(cancel);
@@ -987,9 +1010,9 @@ export class DocumentProvider implements FoundryProvider {
       const timeout = setTimeout(() => {
         fail(new Error('Timeout waiting for world data'));
         socket.disconnect();
-      }, this.config.timeout ?? 15000);
+      }, timeoutMs);
       const onSession = (data: { userId?: string } | null) => {
-        if (settled) {
+        if (settled || requested) {
           return;
         }
         if (!data?.userId) {
@@ -997,6 +1020,7 @@ export class DocumentProvider implements FoundryProvider {
           socket.disconnect();
           return;
         }
+        requested = true;
         const onWorld = (worldData: WorldData) => {
           if (settled) {
             return;
@@ -1006,6 +1030,16 @@ export class DocumentProvider implements FoundryProvider {
             return;
           }
           try {
+            operationContext?.assertCurrent();
+            const retryAfter = worldRetryDelay(worldData);
+            if (retryAfter !== undefined) {
+              // Keep one original deadline; do not overflow timers for a delay
+              // longer than the remaining request budget.
+              if (retryAfter < deadline - Date.now()) {
+                retryTimer = setTimeout(requestWorld, retryAfter);
+              }
+              return;
+            }
             requireWorldIdentity(worldData);
           } catch (error) {
             fail(error instanceof Error ? error : new Error(String(error)));
@@ -1029,13 +1063,29 @@ export class DocumentProvider implements FoundryProvider {
           socket.on('disconnect', this.onSocketDisconnect);
           resolve(worldData);
         };
-        try {
-          assertOperationCurrent();
-          socket.emit('world', onWorld);
-        } catch (error) {
-          fail(error instanceof Error ? error : new Error(String(error)));
-          socket.disconnect();
-        }
+        const requestWorld = () => {
+          if (settled) {
+            return;
+          }
+          if (epoch !== this.generation || this.socket !== socket || !socket.connected) {
+            cancel();
+            return;
+          }
+          try {
+            operationContext?.assertCurrent();
+            let acknowledged = false;
+            socket.emit('world', (worldData: WorldData) => {
+              if (!acknowledged) {
+                acknowledged = true;
+                onWorld(worldData);
+              }
+            });
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error(String(error)));
+            socket.disconnect();
+          }
+        };
+        requestWorld();
       };
       const onConnectError = (error: Error) =>
         fail(new Error(`Socket.IO connection failed: ${error.message}`));
@@ -1279,11 +1329,8 @@ export class DocumentProvider implements FoundryProvider {
   // ==========================================================================
 
   /**
-   * Re-emits 'world' on the existing socket to refresh the cached snapshot.
-   *
-   * Registers a one-shot 'world' listener and cleans it up on every exit
-   * path (success, error, timeout) via `socket.off()` so that repeated
-   * refreshes over a long-running session do not leak listener handles.
+   * Requests a fresh snapshot through the world's acknowledgement callback.
+   * v14 retry delays share one deadline; no world broadcast listener is used.
    */
   async refreshWorldData(): Promise<void> {
     assertOperationCurrent();
@@ -1292,11 +1339,15 @@ export class DocumentProvider implements FoundryProvider {
       throw new Error('Not connected — cannot refresh world data');
     }
     const epoch = this.generation;
+    const operationContext = captureOperationContext();
     const request = new Promise<WorldData>((resolve, reject) => {
       let settled = false;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      const timeoutMs = this.config.timeout ?? 15000;
+      const deadline = Date.now() + timeoutMs;
       const cleanup = () => {
         clearTimeout(timeout);
-        socket.off('world', onWorld);
+        clearTimeout(retryTimer);
         this.pendingSocketRequests.delete(cancel);
       };
       const fail = (error: Error) => {
@@ -1309,10 +1360,7 @@ export class DocumentProvider implements FoundryProvider {
       };
       const cancel = () =>
         fail(new ProviderError('session_changed', 'The connection closed during world refresh'));
-      const timeout = setTimeout(
-        () => fail(new Error('Refresh timeout')),
-        this.config.timeout ?? 15000,
-      );
+      const timeout = setTimeout(() => fail(new Error('Refresh timeout')), timeoutMs);
       const onWorld = (data: WorldData) => {
         if (settled) {
           return;
@@ -1321,18 +1369,46 @@ export class DocumentProvider implements FoundryProvider {
           cancel();
           return;
         }
+        try {
+          operationContext?.assertCurrent();
+          const retryAfter = worldRetryDelay(data);
+          if (retryAfter !== undefined) {
+            if (retryAfter < deadline - Date.now()) {
+              retryTimer = setTimeout(requestWorld, retryAfter);
+            }
+            return;
+          }
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
         settled = true;
         cleanup();
         resolve(data);
       };
       this.pendingSocketRequests.add(cancel);
-      socket.once('world', onWorld);
-      try {
-        assertOperationCurrent();
-        socket.emit('world');
-      } catch (error) {
-        fail(error instanceof Error ? error : new Error(String(error)));
-      }
+      const requestWorld = () => {
+        if (settled) {
+          return;
+        }
+        if (epoch !== this.generation || this.socket !== socket || !socket.connected) {
+          cancel();
+          return;
+        }
+        try {
+          operationContext?.assertCurrent();
+          let acknowledged = false;
+          socket.emit('world', (data: WorldData) => {
+            if (!acknowledged) {
+              acknowledged = true;
+              onWorld(data);
+            }
+          });
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error(String(error)));
+        }
+      };
+      requestWorld();
     });
     const snapshot = await trackOperation(request);
     assertOperationCurrent();
@@ -1793,6 +1869,15 @@ export class DocumentProvider implements FoundryProvider {
       'results' in ack.data ? ack.data.results : [ack.data];
     const failed = responses.find((response) => response.error);
     if (failed?.error) {
+      // A rejected entry does not undo other changes already confirmed in the
+      // same batch. Reconcile those effects before the next ordinary read.
+      if (
+        epoch === this.generation &&
+        this.worldData !== null &&
+        responses.some((value) => !value.error && (value.result?.length ?? 0) > 0)
+      ) {
+        this.worldDataStale = true;
+      }
       throw new ProviderError(
         'execution_rejected',
         `FoundryVTT rejected ${action} ${type}: ${failed.error.message || 'unknown error'}`,
@@ -1820,6 +1905,13 @@ export class DocumentProvider implements FoundryProvider {
         'outcome_unknown',
         `Malformed ${action} ${type} acknowledgement; the operation may have completed`,
       );
+    }
+    // Foundry sends mutation broadcasts to other sockets, excluding the
+    // requester. The acknowledgement can contain only a diff and v14 side
+    // effects, so do not advertise this pre-write snapshot as current. The
+    // session refreshes it before the next ordinary catalog read or write.
+    if (epoch === this.generation && this.worldData !== null) {
+      this.worldDataStale = true;
     }
     return response.result;
   }
@@ -1867,13 +1959,13 @@ export class DocumentProvider implements FoundryProvider {
    * @param actorId - 16-char alphanumeric actor document id
    * @param itemId - 16-char alphanumeric item document id
    * @param patch - shallow/nested JSON merge patch applied to `item.system`
-   * @returns the updated item document
+   * @returns the confirmed update delta, which may omit unchanged item fields
    */
   async updateActorItem(
     actorId: string,
     itemId: string,
     patch: Record<string, unknown>,
-  ): Promise<FoundryItem> {
+  ): Promise<ActorItemUpdateResult> {
     this.assertWriteable();
     if (!FOUNDRY_ID_PATTERN.test(actorId)) {
       throw new Error(`Invalid actorId format: ${actorId}`);
@@ -1887,7 +1979,7 @@ export class DocumentProvider implements FoundryProvider {
       diff: true,
       recursive: true,
     });
-    return result[0] as FoundryItem;
+    return result[0] as ActorItemUpdateResult;
   }
 
   /**

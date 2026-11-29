@@ -125,7 +125,80 @@ function fakeWorld() {
   return { provider, actor, combat, token };
 }
 
+const persistedCombatant = {
+  _id: 'ABCDEFGH12345678',
+  tokenId: 'token-fixture',
+  sceneId: 'scene-fixture',
+  actorId: 'actor-fixture',
+};
+
+function fakeStartWorld(combatants: Array<typeof persistedCombatant>) {
+  const world = fakeWorld();
+  let active: { _id: string; combatants: Array<typeof persistedCombatant> } | null = null;
+  return {
+    getActive: () => active,
+    provider: {
+      ...world.provider,
+      getCombatState: vi.fn(() => active),
+      startCombat: vi.fn(async () => {
+        active = { _id: 'created-combat-fixture', combatants };
+        return { combatId: active._id, combatantCount: 1 };
+      }),
+      endCombat: vi.fn(async () => {
+        active = null;
+      }),
+    },
+  };
+}
+
 describe('live mutation cleanup with offline fake providers', () => {
+  it('confirms persisted combatants and their identities before removing a new encounter', async () => {
+    const world = fakeStartWorld([{ ...persistedCombatant }]);
+    const suite = await collect('combat', world.provider);
+    try {
+      await suite.run('start_combat');
+      expect(world.provider.startCombat).toHaveBeenCalledWith('scene-fixture', [
+        {
+          tokenId: 'token-fixture',
+          sceneId: 'scene-fixture',
+          actorId: 'actor-fixture',
+        },
+      ]);
+      expect(world.provider.endCombat).toHaveBeenCalledWith('created-combat-fixture');
+      expect(world.provider.refreshWorldData).toHaveBeenCalledTimes(2);
+      expect(world.getActive()).toBeNull();
+    } finally {
+      await suite.close();
+    }
+  });
+
+  it.each([
+    { defect: 'missing persisted combatants', combatants: [] },
+    {
+      defect: 'wrong persisted token identity',
+      combatants: [{ ...persistedCombatant, tokenId: 'different-token' }],
+    },
+    {
+      defect: 'missing combatant document identity',
+      combatants: [{ ...persistedCombatant, _id: '' }],
+    },
+  ])(
+    'rejects $defect despite a successful returned count, then cleans up',
+    async ({ combatants }) => {
+      const world = fakeStartWorld(combatants);
+      const suite = await collect('combat', world.provider);
+      try {
+        await expect(suite.run('start_combat')).rejects.toThrow();
+        expect(world.provider.startCombat).toHaveBeenCalledTimes(1);
+        expect(world.provider.endCombat).toHaveBeenCalledWith('created-combat-fixture');
+        expect(world.provider.refreshWorldData).toHaveBeenCalledTimes(2);
+        expect(world.getActive()).toBeNull();
+      } finally {
+        await suite.close();
+      }
+    },
+  );
+
   it.each([
     ['actors', 'update_actor_attributes', 'currency'],
     ['combat', 'set_initiative', 'initiative'],

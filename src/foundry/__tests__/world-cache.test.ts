@@ -227,6 +227,68 @@ describe('applyDocumentBroadcast — top-level documents', () => {
     expect(hp.max).toBe(40);
   });
 
+  it('preserves a cleared combat turn as explicit null', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(world, {
+      type: 'Combat',
+      action: 'update',
+      result: [{ _id: COMBAT_ID, turn: null }],
+    });
+    expect(world.combats[0]).toHaveProperty('turn', null);
+    expect(world.combats[0]?.round).toBe(1);
+  });
+
+  it('preserves null in nested document data without removing sibling fields', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(world, {
+      type: 'Actor',
+      action: 'update',
+      result: [{ _id: ACTOR_ID, system: { attributes: { hp: { max: null } } } }],
+    });
+    expect(world.actors[0]?.system).toMatchObject({
+      attributes: { hp: { value: 30, max: null } },
+    });
+  });
+
+  it('deletes a nested field only with the Foundry deletion operator', () => {
+    const world = buildWorldData();
+    const event: DocumentBroadcast = {
+      type: 'Actor',
+      action: 'update',
+      result: [{ _id: ACTOR_ID, system: { attributes: { hp: { '-=max': null, value: null } } } }],
+    };
+    expect(applyDocumentBroadcastWithStatus(world, event)).toBe('applied');
+    expect(world.actors[0]?.system).toEqual({ attributes: { hp: { value: null } } });
+    expect(applyDocumentBroadcastWithStatus(world, event)).toBe('applied');
+    expect(world.actors[0]?.system).toEqual({ attributes: { hp: { value: null } } });
+  });
+
+  it('does not store a deletion marker when its containing object is absent', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(world, {
+      type: 'Actor',
+      action: 'update',
+      result: [{ _id: ACTOR_ID, flags: { fixture: { '-=removed': null, retained: null } } }],
+    });
+    expect(world.actors[0]).toHaveProperty('flags', { fixture: { retained: null } });
+  });
+
+  it.each(['system.attributes.hp.value', 'system.attributes.hp.-=max'])(
+    'requires reconciliation for unsupported dotted update %s without storing a literal key',
+    (key) => {
+      const world = buildWorldData();
+      expect(
+        applyDocumentBroadcastWithStatus(world, {
+          type: 'Actor',
+          action: 'update',
+          result: [{ _id: ACTOR_ID, [key]: null }],
+        }),
+      ).toBe('unhandled');
+      expect(Object.hasOwn(world.actors[0], key)).toBe(false);
+      expect(world.actors[0]?.system).toEqual({ attributes: { hp: { value: 30, max: 40 } } });
+    },
+  );
+
   it('ignores an update for a document not in the cache', () => {
     const world = buildWorldData();
     expect(

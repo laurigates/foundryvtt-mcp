@@ -25,13 +25,22 @@ export function liveConfiguration(env: NodeJS.ProcessEnv): FoundryClientConfig {
       'Live tests require explicit world-user FOUNDRY_USERNAME or FOUNDRY_USER_ID and FOUNDRY_PASSWORD; container download credentials do not configure a world user',
     );
   }
+  const timeoutInput = env.FOUNDRY_TIMEOUT;
+  const timeout = timeoutInput === undefined ? 15000 : Number(timeoutInput);
+  if (
+    (timeoutInput !== undefined && !/^\d+$/.test(timeoutInput)) ||
+    !Number.isSafeInteger(timeout) ||
+    timeout <= 0
+  ) {
+    throw new Error('Live tests require FOUNDRY_TIMEOUT to be a positive integer in milliseconds');
+  }
   return {
     baseUrl: baseUrl.replace(/\/+$/, ''),
     ...(env.FOUNDRY_USERNAME ? { username: env.FOUNDRY_USERNAME } : {}),
     ...(env.FOUNDRY_USER_ID ? { userId: env.FOUNDRY_USER_ID } : {}),
     password: env.FOUNDRY_PASSWORD,
     ...(env.FOUNDRY_SOCKET_PATH ? { socketPath: env.FOUNDRY_SOCKET_PATH } : {}),
-    timeout: 15000,
+    timeout,
   };
 }
 

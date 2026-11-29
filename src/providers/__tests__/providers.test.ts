@@ -364,21 +364,25 @@ describe('Named-only provider boundary', () => {
     let response: ((data: unknown) => void) | undefined;
     const socket = {
       connected: true,
-      once: vi.fn((_event: string, callback: (data: unknown) => void) => {
-        response = callback;
-      }),
+      once: vi.fn(),
       off: vi.fn(),
-      emit: vi.fn(),
+      emit: vi.fn((event: string, callback: (data: unknown) => void) => {
+        if (event === 'world') {
+          response = callback;
+        }
+      }),
       disconnect: vi.fn(),
     };
     Reflect.set(provider, 'socket', socket);
     const refresh = provider.refreshWorldData();
+    expect(socket.emit).toHaveBeenCalledWith('world', expect.any(Function));
+    expect(response).toBeTypeOf('function');
     const rejected = expect(refresh).rejects.toMatchObject({ code: 'session_changed' });
     await provider.disconnect();
     await rejected;
     response?.(snapshot());
     expect(provider.getWorldData()).toBeNull();
-    expect(socket.off).toHaveBeenCalledWith('world', expect.any(Function));
+    expect(socket.once).not.toHaveBeenCalled();
   });
 
   it('marks an interrupted native mutation as unknown and never resends it', async () => {

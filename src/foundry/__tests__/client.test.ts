@@ -972,41 +972,42 @@ describe('FoundryClient', () => {
     });
   });
 
-  describe('refreshWorldData listener cleanup', () => {
-    /**
-     * Builds a minimal mock socket that records `once`/`off`/`emit` calls and
-     * lets the test trigger the registered 'world' handler manually.
-     */
+  describe('refreshWorldData acknowledgement cleanup', () => {
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
     function buildMockSocket() {
-      const listeners = new Map<string, (...args: unknown[]) => void>();
+      let acknowledge: ((data: unknown) => void) | undefined;
       const socket = {
         connected: true,
-        once: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
-          listeners.set(event, handler);
+        once: vi.fn(),
+        off: vi.fn(),
+        emit: vi.fn((event: string, callback: (data: unknown) => void) => {
+          if (event === 'world') {
+            acknowledge = callback;
+          }
           return socket;
         }),
-        off: vi.fn((event: string, _handler: (...args: unknown[]) => void) => {
-          listeners.delete(event);
-          return socket;
-        }),
-        emit: vi.fn(),
         disconnect: vi.fn(),
       };
-      return { socket, listeners };
+      return {
+        socket,
+        reply(data: unknown) {
+          expect(acknowledge).toBeTypeOf('function');
+          acknowledge?.(data);
+        },
+      };
     }
 
-    it('removes the world listener on the success path', async () => {
+    it('clears the deadline after a successful acknowledgement without a broadcast listener', async () => {
       client = new FoundryClient({ baseUrl: 'http://localhost:30000', timeout: 50 });
-      const { socket, listeners } = buildMockSocket();
+      const { socket, reply } = buildMockSocket();
       // Inject the mock socket — bypasses the real Socket.IO connect path.
       (client as unknown as { socket: typeof socket }).socket = socket;
 
       const refresh = client.refreshWorldData();
 
-      // Trigger the 'world' event handler with a minimal valid WorldData payload.
-      const handler = listeners.get('world');
-      expect(handler).toBeDefined();
-      handler?.({
+      reply({
         userId: 'test-user',
         world: { id: 'world-1' },
         actors: [],
@@ -1025,24 +1026,24 @@ describe('FoundryClient', () => {
 
       await refresh;
 
-      expect(socket.once).toHaveBeenCalledWith('world', expect.any(Function));
-      const registeredHandler = socket.once.mock.calls[0]?.[1];
-      expect(socket.off).toHaveBeenCalledWith('world', registeredHandler);
-      expect(listeners.has('world')).toBe(false);
+      expect(socket.emit).toHaveBeenCalledWith('world', expect.any(Function));
+      expect(socket.once).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
     });
 
-    it('removes the world listener on the timeout path', async () => {
-      // Short timeout so the test runs fast; never trigger the 'world' event.
+    it('ignores a late acknowledgement after the deadline', async () => {
       client = new FoundryClient({ baseUrl: 'http://localhost:30000', timeout: 25 });
-      const { socket, listeners } = buildMockSocket();
+      const { socket, reply } = buildMockSocket();
       (client as unknown as { socket: typeof socket }).socket = socket;
 
-      await expect(client.refreshWorldData()).rejects.toThrow('Refresh timeout');
+      const result = expect(client.refreshWorldData()).rejects.toThrow('Refresh timeout');
+      await vi.advanceTimersByTimeAsync(25);
+      await result;
+      reply({ world: { id: 'late-world' } });
 
-      expect(socket.once).toHaveBeenCalledWith('world', expect.any(Function));
-      const registeredHandler = socket.once.mock.calls[0]?.[1];
-      expect(socket.off).toHaveBeenCalledWith('world', registeredHandler);
-      expect(listeners.has('world')).toBe(false);
+      expect(socket.once).not.toHaveBeenCalled();
+      expect(client.getWorldData()).toBeNull();
+      expect(vi.getTimerCount()).toBe(0);
     });
   });
 

@@ -198,7 +198,7 @@ describe('native provider trust boundaries', () => {
     expect(socket.emit).toHaveBeenCalledOnce();
   });
 
-  it('accepts a confirmed idempotent delete with no remaining documents', async () => {
+  it('accepts an idempotent delete and reconciles the snapshot before the next catalog read', async () => {
     const { client, socket } = await connect();
     socket.emit.mockImplementation((_event: string, ...args: unknown[]) => {
       if (typeof args[1] === 'function') {
@@ -207,7 +207,7 @@ describe('native provider trust boundaries', () => {
       return socket;
     });
     await expect(client.deleteActorItem(ACTOR_ID, ITEM_ID)).resolves.toBeUndefined();
-    expect(client.isWorldDataStale()).toBe(false);
+    expect(client.isWorldDataStale()).toBe(true);
   });
 
   it('expires a mutation before dispatch without marking the cache stale', async () => {
@@ -235,17 +235,28 @@ describe('native provider trust boundaries', () => {
   );
 
   it('rejects an unidentified refresh and preserves the previous snapshot', async () => {
-    const { client, fire } = await connect();
+    const { client, socket } = await connect();
     const previous = client.getWorldData();
-    const refresh = client.refreshWorldData();
-    fire('world', { ...snapshot(), world: {} });
-    await expect(refresh).rejects.toMatchObject({ code: 'invalid_response' });
+    socket.emit.mockImplementation((event: string, ...args: unknown[]) => {
+      if (event === 'world' && typeof args[0] === 'function') {
+        args[0]({ ...snapshot(), world: {} });
+      }
+      return socket;
+    });
+    await expect(client.refreshWorldData()).rejects.toMatchObject({ code: 'invalid_response' });
     expect(client.getWorldData()).toBe(previous);
     expect(client.isWorldDataStale()).toBe(true);
   });
 
   it('discards an expired refresh in the same provider generation', async () => {
-    const { client, fire } = await connect();
+    const { client, socket } = await connect();
+    let acknowledge: ((data: unknown) => void) | undefined;
+    socket.emit.mockImplementation((event: string, ...args: unknown[]) => {
+      if (event === 'world' && typeof args[0] === 'function') {
+        acknowledge = args[0] as (data: unknown) => void;
+      }
+      return socket;
+    });
     const context = new ProviderOperationContext(() => {});
     const generation = client.getGeneration();
     const refreshing = withOperationContext(context, () => client.refreshWorldData());
@@ -253,7 +264,8 @@ describe('native provider trust boundaries', () => {
     const replacement = snapshot();
     replacement.world.title = 'New snapshot';
     Reflect.set(client, 'worldData', replacement);
-    fire('world', { ...snapshot(), world: { id: 'world-a', title: 'Old snapshot' } });
+    expect(acknowledge).toBeTypeOf('function');
+    acknowledge?.({ ...snapshot(), world: { id: 'world-a', title: 'Old snapshot' } });
     await expect(refreshing).rejects.toMatchObject({ code: 'session_changed' });
     expect(client.getGeneration()).toBe(generation);
     expect(client.getWorldData()).toBe(replacement);

@@ -98,6 +98,24 @@ export async function handleUpdateActorItem(
 
   return withToolError('update item', async () => {
     const updatedItem = await provider.updateActorItem(actorId, itemId, patch);
+    const itemName = typeof updatedItem.name === 'string' ? updatedItem.name : undefined;
+    const itemType = typeof updatedItem.type === 'string' ? updatedItem.type : undefined;
+    const description = itemName
+      ? `**Item:** ${itemName}${itemType ? ` (${itemType})` : ''}\n`
+      : itemType
+        ? `**Item type:** ${itemType}\n`
+        : '';
+    const confirmedKeys =
+      updatedItem.system &&
+      typeof updatedItem.system === 'object' &&
+      !Array.isArray(updatedItem.system)
+        ? Object.keys(updatedItem.system)
+        : [];
+    for (const key of Object.keys(updatedItem)) {
+      if (key.startsWith('system.')) {
+        confirmedKeys.push(key.slice('system.'.length));
+      }
+    }
 
     return {
       content: [
@@ -105,11 +123,11 @@ export async function handleUpdateActorItem(
           type: 'text',
           text: `⚔️ **Item Updated**
 **Actor:** ${actorId}
-**Item:** ${updatedItem.name} (${updatedItem.type})
-**Item ID:** ${updatedItem._id}
-**Patched keys:** ${Object.keys(patch).join(', ') || '(none)'}
+${description}**Item ID:** ${updatedItem._id}
+**Requested keys:** ${Object.keys(patch).join(', ') || '(none)'}
+**Confirmed system keys:** ${confirmedKeys.join(', ') || '(not returned in acknowledgement)'}
 
-_JSON merge patch applied to item.system. Canonical target: D&D 5e v4+ activity schema (e.g. activities.{id}.consumption.targets)._`,
+_The server acknowledged the update; unchanged fields may be omitted from the response. Canonical target: D&D 5e v4+ activity schema (e.g. activities.{id}.consumption.targets)._`,
         },
       ],
     };

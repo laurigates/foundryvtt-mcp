@@ -127,13 +127,22 @@ describe('Combat write operations', () => {
       combatId = created.combatId;
 
       expect(created.combatId).toBeTruthy();
-      expect(created.combatantCount).toBe(seeds.length);
 
       // worldData is stale after a write — refresh, then confirm the new
-      // encounter is the active combat.
+      // encounter and its persisted combatants, independently of the returned count.
       await client.refreshWorldData();
       const active = client.getCombatState();
       expect(active?._id).toBe(combatId);
+      expect(active?.combatants).toHaveLength(seeds.length);
+      const combatants = active?.combatants ?? [];
+      expect(new Set(combatants.map((entry) => entry._id)).size).toBe(seeds.length);
+      for (const combatant of combatants) {
+        expect(combatant._id).toMatch(/^[A-Za-z0-9]{16}$/);
+      }
+      for (const seed of seeds) {
+        expect(combatants).toContainEqual(expect.objectContaining(seed));
+      }
+      expect(created.combatantCount).toBe(combatants.length);
     } finally {
       // Remove the encounter whose creation was acknowledged, then verify it.
       if (combatId) {

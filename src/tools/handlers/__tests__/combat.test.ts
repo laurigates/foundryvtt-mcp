@@ -4,7 +4,8 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { FoundryClient } from '../../../foundry/client.js';
-import type { FoundryActor, WorldCombat } from '../../../foundry/types.js';
+import type { FoundryActor, WorldCombat, WorldData } from '../../../foundry/types.js';
+import { applyDocumentBroadcast } from '../../../foundry/world-cache.js';
 import { handleGetCombatState } from '../combat.js';
 
 function getText(result: { content: Array<{ type: string; text: string }> }): string {
@@ -95,6 +96,26 @@ describe('handleGetCombatState', () => {
     const text = getText(result);
 
     expect(text).toContain('[?] **Sneaky**');
+  });
+
+  it('renders an initiative reset received through a native document broadcast', async () => {
+    const combatant = buildCombatant({ _id: 'combatant-reset', name: 'Sneaky', initiative: 12 });
+    const combat = buildCombat({ combatants: [combatant] });
+    const world = { combats: [combat] } as WorldData;
+    applyDocumentBroadcast(world, {
+      type: 'Combatant',
+      action: 'update',
+      parentUuid: `Combat.${combat._id}`,
+      result: [{ _id: combatant._id, initiative: null }],
+    });
+    const client = {
+      getCombatState: () => combat,
+    } as unknown as FoundryClient;
+
+    const text = getText(await handleGetCombatState({}, client));
+
+    expect(text).toContain('[?] **Sneaky**');
+    expect(combatant).toHaveProperty('initiative', null);
   });
 
   it('marks defeated and hidden combatants with status flags', async () => {
