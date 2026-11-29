@@ -75,18 +75,10 @@ that a factory failure preserves useful message/stack text, redacts the configur
 key, exits with status 1 and leaves stdout empty. HTTP route tests use local
 fixture servers. Neither is a live Foundry compatibility test.
 
-## Verification environment
+## Verification
 
-Node 24.22.3, Bun 1.4.5, Just 1.59.0 and Gitleaks 8.30.1 were installed locally.
-Downloaded tool archives were checked against their published SHA-256 digests.
-Dependencies installed successfully after explicit authorization, including
-`bun install --frozen-lockfile --ignore-scripts`. The environment has no default
-`/tmp`; checks set `TMPDIR` to a private workspace test directory. No dependency
-versions, lockfile or coverage thresholds were changed for this revision.
-
-The first dependency attempt was denied before registry access was authorized.
-That block was resolved by the owner's later authorization; it is not an
-outstanding verification limitation.
+No dependency versions, lockfile or coverage thresholds were changed for this
+revision.
 
 ### MCP/provider implementation validation
 
@@ -107,7 +99,6 @@ The following checks were completed after the final runtime corrections:
 | Repository pre-commit hook | Passed: required Gitleaks and lint-staged/Biome checks |
 | Configuration examples | Root three-target file and all six generation examples passed the actual target parser |
 | Documentation | Edited relative links/anchors checked; `git diff --check` passed |
-| Local Compose | `config --quiet` passed; infrastructure repository tracked diff remains empty |
 
 Biome retains existing warnings and its configuration deprecation notice; the
 quality gate exits successfully without changing lint rules or coverage floors.
@@ -141,11 +132,6 @@ restoration in `finally`. Null combat values that cannot be restored through
 the public API produce an explicit skip before mutation. A failed cleanup is
 visible; an uncertain creation acknowledgement still cannot guarantee rollback.
 
-The optional Docker runner now preserves startup/test failure through teardown,
-reports teardown failure after otherwise successful tests, handles interruption
-and forwards project selection without a shell. Docker is not needed for the
-Node.js verification path.
-
 The follow-up passed `just qa`, including the new `check-types-live` gate:
 **1,361 Vitest tests in 77 files** and **646 Node package tests**. Coverage was
 **80.89% statements, 73.89% branches, 83.07% functions and 81.03% lines**, with
@@ -160,7 +146,7 @@ reported **one skipped test**, as intended; this is not a live compatibility pas
 See [Live verification](../guides/live-verification.md) for the exact configuration,
 commands and evidence boundaries.
 
-## Actual runtime limits and local Foundry preparation
+## Actual runtime limits
 
 The standard local bridge and ThreeHats do not currently implement the shipped
 `system.*` and `module.*` operation names and probes. Core reads are mapped
@@ -190,47 +176,18 @@ bridge does not currently report an observed Foundry origin; configured expected
 values are never represented as observations. Native core checks origin in a
 composite.
 
-A separate local checkout of `p4535992/foundryvtt-docker-compose-base-v1` was
-prepared without changing its tracked files or pushing anything. Compose template
-parity and configuration validation passed. The prepared single service binds
-only `127.0.0.1:30001`, matching the existing integration-test port. Secret files
-are private and ignored by Git. The owner subsequently supplied a license, which
-is provisioned only in the private local configuration with restricted file
-permissions; it is not included in this repository or verification output.
+A configured `providers-live` run against an unlaunched server failed at
+preflight as expected. This is negative readiness evidence, not an
+authenticated-world test.
 
-There is no usable Docker engine or daemon socket in this workspace. The owner
-selected native Node.js and supplied the Foundry **13.351** and **14.371** Node
-archives. Both were extracted into private, separate application/data directories.
-The archive-declared engine ranges require Node `>=20.18.0 <23.0.0` for 13.351
-and `>=24.22.3 <25.0.0 || >=26.13.1 <27.0.0` for 14.371. The local launchers use
-**Node 22.23.5** and **Node 24.22.3**, respectively, and validate those ranges
-before launch. Docker is optional.
-
-Both real Foundry processes were started, probed and stopped. `GET /api/status`
-returned HTTP 200 with the expected build and `active:false`; their license
-pages returned HTTP 200. Listeners were restricted to loopback and logs stayed
-private. Host network-interface enumeration is unavailable in this environment;
-the local preload omits address discovery on that specific host error. It does
-not modify application files or licensing checks. Server and probe processes
-were supervised together, with teardown after each probe.
-
-A configured `providers-live` run against the real, unlaunched 14.371 server
-failed at preflight as expected; it did not turn the reachable license/setup
-state into a successful or skipped world check. This is negative readiness
-evidence, not an authenticated-world test.
-
-Native activation remains pending. The supplied server code shows that EULA
-signing sends the license to Foundry's official signature service. The local-only
-license has not been submitted to that service. No world is launched, and the
-archives include no game system. Authenticated document round-trips, installed
-system/module behavior and live bridge/ThreeHats checks therefore remain pending.
-Keep license values, signatures, signed URLs, credentials, application archives
-and runtime data outside this repository and its logs.
+Authenticated document round-trips, installed system/module behavior and live
+bridge/ThreeHats checks remain pending. The build, unit, package and smoke results
+above do not establish live compatibility for those combinations.
 
 ## Remaining work after this revision
 
-1. Complete authorized native activation and prepare a disposable world with its
-   exact system/module versions, then run the real native read/write round-trip and
+1. Prepare a disposable launched world with its exact system/module versions,
+   then run the real native read/write round-trip and
    record exact Foundry/system/module builds and outcomes.
 2. Verify the deployed local bridge and ThreeHats versions against real clients;
    fixture agreement is not live evidence.
