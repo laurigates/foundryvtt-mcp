@@ -2,5 +2,5 @@
 # node 24 matches the npm publish job (release-please.yml) and the Node line
 # FoundryVTT v14 requires; package.json engines stays ">=18" for consumers.
 [tools]
-node = "24"
+node = "v24.22.3"
 bun = "1.4"
