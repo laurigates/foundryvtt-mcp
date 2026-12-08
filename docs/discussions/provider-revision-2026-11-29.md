@@ -368,6 +368,6 @@ and empty live-tested matrices.
 4. Only then divide the completed work into the requested independent contributions.
    No split or new pull request is performed during this revision.
 
-See [ADR-015](../adrs/0015-explicit-read-providers.md),
+See [ADR-016](../adrs/0016-explicit-read-providers.md),
 [provider configuration](../guides/providers-and-targets.md) and
 [migration boundaries](../guides/backward-compatibility.md) for the current contract.

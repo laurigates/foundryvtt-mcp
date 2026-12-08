@@ -4,7 +4,7 @@
 from 22 November is superseded where it described Python workers, transported
 JavaScript bindings, automatic package activation or one MCP tool per adapter
 operation. Those mechanisms are not the current runtime contract. The current
-decisions are recorded in [ADR-015](../adrs/0015-explicit-read-providers.md), with
+decisions are recorded in [ADR-016](../adrs/0016-explicit-read-providers.md), with
 configuration in the [provider guide](../guides/providers-and-targets.md).
 
 The implementation has verified generic native behavior on Foundry 13.351 and

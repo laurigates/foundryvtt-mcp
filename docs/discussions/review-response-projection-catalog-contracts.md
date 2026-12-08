@@ -1,7 +1,7 @@
 # Review response: projection, catalog and integration-contract hardening
 
 > **Historical record; superseded runtime contract.** The checkpoints and status
-> below describe an earlier implementation. [ADR-015](../adrs/0015-explicit-read-providers.md)
+> below describe an earlier implementation. [ADR-016](../adrs/0016-explicit-read-providers.md)
 > supersedes its direct binding execution, `execute-js` opt-in, relay writes,
 > implicit executable-package discovery and individual adapter tools. The current
 > host sends named reads without source, activates explicit package allowlists,

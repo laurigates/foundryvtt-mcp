@@ -30,7 +30,7 @@ read fallback/cooldown policy. It does not change the write path. Explicit targe
 lists do not inherit global credentials or the global write flag. Every target
 in a multi-target setup and every composite requires a configured world ID.
 A local bridge does not currently report origin; never substitute an expected
-value for observed identity. See [ADR-015](../../docs/adrs/0015-explicit-read-providers.md).
+value for observed identity. See [ADR-016](../../docs/adrs/0016-explicit-read-providers.md).
 
 ## Native Socket.IO document writes
 

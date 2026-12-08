@@ -17,7 +17,7 @@ configuration is converted into one target; explicit multi-target calls use `tar
 - [Backward compatibility and migration boundaries](docs/guides/backward-compatibility.md)
 - [Writing system and module integrations](docs/guides/writing-integrations.md)
 - [Choosing core, system and module calls](docs/guides/core-system-module-calls.md)
-- [Current provider and named-operation decisions](docs/adrs/0015-explicit-read-providers.md)
+- [Current provider and named-operation decisions](docs/adrs/0016-explicit-read-providers.md)
 - [Original overhaul rationale (partly superseded)](docs/adrs/0011-provider-session-integration-overhaul.md)
 - [Current revision and verification record](docs/discussions/provider-revision-2026-11-29.md)
 - [Earlier implementation record](docs/prps/provider-session-integration-overhaul.md)

@@ -26,7 +26,7 @@ be proposed without asserting that the integration backend is complete. The
 integration contribution must keep its explicit completion gates below.
 
 See the [revision report](provider-revision-2026-11-29.md) for the recorded test
-results and the [provider ADR](../adrs/0015-explicit-read-providers.md) for the
+results and the [provider ADR](../adrs/0016-explicit-read-providers.md) for the
 current design decisions.
 
 ## Requirement audit

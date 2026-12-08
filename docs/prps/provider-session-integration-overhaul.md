@@ -1,7 +1,7 @@
 # Provider/session/integration overhaul — implementation record
 
 > **Historical record; superseded runtime contract.** This document preserves its
-> earlier implementation and evidence. [ADR-015](../adrs/0015-explicit-read-providers.md)
+> earlier implementation and evidence. [ADR-016](../adrs/0016-explicit-read-providers.md)
 > supersedes the Python worker, direct binding execution, source transport,
 > implicit executable-package discovery, relay writes and individual adapter
 > tools described below. The current Node-only host invokes named reads, requires

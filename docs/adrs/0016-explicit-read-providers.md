@@ -1,4 +1,4 @@
-# ADR-015: Explicit providers, named reads and native writes
+# ADR-016: Explicit providers, named reads and native writes
 
 **Status:** Implemented on `feat/multiworld-provider-overhaul`; live verification pending
 

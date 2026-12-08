@@ -7,7 +7,7 @@
 **Baseline:** `1b59ec4c710de9dff868e83b3474caa3d40f1632`
 
 > **Historical design, superseded in part on 2026-11-29:** see
-> [ADR-015](0015-explicit-read-providers.md) for the implemented provider contracts,
+> [ADR-016](0016-explicit-read-providers.md) for the implemented provider contracts,
 > Node-only host, explicit package allowlists, named reads without source transport,
 > Socket.IO-only document writes and compact operation index. The Python runtime,
 > implicit executable discovery, `execute-js` opt-in, relay mutations and individual

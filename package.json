@@ -1,6 +1,6 @@
 {
   "name": "foundryvtt-mcp",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "description": "Model Context Protocol server for FoundryVTT integration",
   "main": "dist/index.js",
   "bin": {
@@ -85,7 +85,7 @@
     "!modules/**/tests/**",
     "!systems/**/tests/**",
     "docs/adrs/0011-provider-session-integration-overhaul.md",
-    "docs/adrs/0015-explicit-read-providers.md",
+    "docs/adrs/0016-explicit-read-providers.md",
     "docs/prps/provider-session-integration-overhaul.md",
     "docs/guides/providers-and-targets.md",
     "docs/guides/backward-compatibility.md",
