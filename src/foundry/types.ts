@@ -625,17 +625,6 @@ export type ActorItemCreateSource =
     };
 
 /**
- * Confirmed native Item update response. Foundry may return only a delta, so
- * neither descriptive metadata nor the full item.system document is promised.
- */
-export interface ActorItemUpdateResult {
-  _id: string;
-  name?: string;
-  type?: string;
-  system?: Record<string, unknown>;
-}
-
-/**
  * A single page to create on a new journal entry.
  *
  * `content` is plain text/HTML for a text-type page; {@link FoundryClient.createJournalEntry}

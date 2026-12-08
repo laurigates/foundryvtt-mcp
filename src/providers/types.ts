@@ -5,7 +5,6 @@ import type { TransportMode } from '../foundry/transport.js';
 import type {
   ActorAttributeUpdateResult,
   ActorItemCreateSource,
-  ActorItemUpdateResult,
   ActorSearchResult,
   CompendiumSearchResult,
   DiceRoll,
@@ -118,7 +117,7 @@ export interface FoundryCore {
     actorId: string,
     itemId: string,
     patch: Record<string, unknown>,
-  ): Promise<ActorItemUpdateResult>;
+  ): Promise<FoundryItem>;
   deleteActorItem(actorId: string, itemId: string): Promise<void>;
   updateCombat(combatId: string, patch: { turn?: number; round?: number }): Promise<unknown>;
   endCombat(combatId: string): Promise<void>;

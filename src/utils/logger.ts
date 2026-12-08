@@ -3,8 +3,7 @@
  *
  * This module provides a structured logging system with configurable log levels
  * and consistent formatting across the application. It respects the LOG_LEVEL
- * environment variable for controlling verbosity. All diagnostics go to stderr;
- * stdout is reserved for the MCP JSON-RPC transport.
+ * environment variable for controlling verbosity.
  *
  * @version 0.1.0
  * @author FoundryVTT MCP Team
@@ -96,7 +95,7 @@ class Logger {
    */
   debug(message: string, meta?: unknown): void {
     if (this.shouldLog('debug')) {
-      console.error(this.formatMessage('debug', message, meta));
+      console.debug(this.formatMessage('debug', message, meta));
     }
   }
 
@@ -115,7 +114,7 @@ class Logger {
    */
   info(message: string, meta?: unknown): void {
     if (this.shouldLog('info')) {
-      console.error(this.formatMessage('info', message, meta));
+      console.info(this.formatMessage('info', message, meta));
     }
   }
 

@@ -32,7 +32,6 @@ import { resolveTransportPlan, type TransportMode } from '../foundry/transport.j
 import type {
   ActorAttributeUpdateResult,
   ActorItemCreateSource,
-  ActorItemUpdateResult,
   ActorSearchResult,
   CompendiumSearchResult,
   DiceRoll,
@@ -309,18 +308,6 @@ function requireWorldIdentity(snapshot: unknown): string {
   return snapshot.world.id;
 }
 
-/** v14 can defer a world acknowledgement while its snapshot queue is busy. */
-function worldRetryDelay(snapshot: unknown): number | undefined {
-  if (!isRecord(snapshot) || !Object.hasOwn(snapshot, 'retryAfter')) {
-    return undefined;
-  }
-  const delay = snapshot.retryAfter;
-  if (typeof delay !== 'number' || !Number.isFinite(delay) || delay <= 0) {
-    throw new ProviderError('invalid_response', 'The world response had an invalid retry delay');
-  }
-  return Math.ceil(delay);
-}
-
 /**
  * How long dual mode skips the bridge after a failure that would cost the
  * same wait again: the whole bridge after a transport failure (or a 5xx on the
@@ -329,8 +316,6 @@ function worldRetryDelay(snapshot: unknown): number | undefined {
  * the pause every call would wait that long before falling back.
  */
 const REST_RETRY_AFTER_MS = 30_000;
-const WORLD_REFRESH_CONFLICT_RETRIES = 3;
-const WORLD_REFRESH_CONFLICT_DELAY_MS = 10;
 
 /** One FoundryVTT `modifyDocument` response, as far as the write path reads it. */
 const DocumentSocketResponseSchema = z.object({
@@ -362,8 +347,6 @@ export class DocumentProvider implements FoundryProvider {
   protected worldData: WorldData | null = null;
   /** Set when the socket drops with a cache still loaded (#217). */
   protected worldDataStale = false;
-  /** Content ordering within this provider; generation separately fences replaced connections. */
-  private worldDataRevision = 0;
   /**
    * Last observed outcome of a REST request: false once one failed to reach
    * the REST server at all (#217). Unused in Socket.IO mode.
@@ -978,9 +961,9 @@ export class DocumentProvider implements FoundryProvider {
    * Connects Socket.IO with an authenticated session and loads worldData.
    */
   private connectAndLoadWorld(session: string): Promise<WorldData> {
+    const context = captureOperationContext();
     this.detachSocket();
     const epoch = this.generation;
-    const operationContext = captureOperationContext();
     return new Promise((resolve, reject) => {
       const socket = io(
         socketOrigin(this.config.baseUrl),
@@ -988,13 +971,8 @@ export class DocumentProvider implements FoundryProvider {
       );
       this.socket = socket;
       let settled = false;
-      let requested = false;
-      let retryTimer: ReturnType<typeof setTimeout> | undefined;
-      const timeoutMs = this.config.timeout ?? 15000;
-      const deadline = Date.now() + timeoutMs;
       const cleanup = () => {
         clearTimeout(timeout);
-        clearTimeout(retryTimer);
         socket.off('session', onSession);
         socket.off('connect_error', onConnectError);
         this.pendingSocketRequests.delete(cancel);
@@ -1014,9 +992,9 @@ export class DocumentProvider implements FoundryProvider {
       const timeout = setTimeout(() => {
         fail(new Error('Timeout waiting for world data'));
         socket.disconnect();
-      }, timeoutMs);
+      }, this.config.timeout ?? 15000);
       const onSession = (data: { userId?: string } | null) => {
-        if (settled || requested) {
+        if (settled) {
           return;
         }
         if (!data?.userId) {
@@ -1024,7 +1002,6 @@ export class DocumentProvider implements FoundryProvider {
           socket.disconnect();
           return;
         }
-        requested = true;
         const onWorld = (worldData: WorldData) => {
           if (settled) {
             return;
@@ -1034,16 +1011,7 @@ export class DocumentProvider implements FoundryProvider {
             return;
           }
           try {
-            operationContext?.assertCurrent();
-            const retryAfter = worldRetryDelay(worldData);
-            if (retryAfter !== undefined) {
-              // Keep one original deadline; do not overflow timers for a delay
-              // longer than the remaining request budget.
-              if (retryAfter < deadline - Date.now()) {
-                retryTimer = setTimeout(requestWorld, retryAfter);
-              }
-              return;
-            }
+            context?.assertCurrent();
             requireWorldIdentity(worldData);
           } catch (error) {
             fail(error instanceof Error ? error : new Error(String(error)));
@@ -1067,29 +1035,13 @@ export class DocumentProvider implements FoundryProvider {
           socket.on('disconnect', this.onSocketDisconnect);
           resolve(worldData);
         };
-        const requestWorld = () => {
-          if (settled) {
-            return;
-          }
-          if (epoch !== this.generation || this.socket !== socket || !socket.connected) {
-            cancel();
-            return;
-          }
-          try {
-            operationContext?.assertCurrent();
-            let acknowledged = false;
-            socket.emit('world', (worldData: WorldData) => {
-              if (!acknowledged) {
-                acknowledged = true;
-                onWorld(worldData);
-              }
-            });
-          } catch (error) {
-            fail(error instanceof Error ? error : new Error(String(error)));
-            socket.disconnect();
-          }
-        };
-        requestWorld();
+        try {
+          context?.assertCurrent();
+          socket.emit('world', onWorld);
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error(String(error)));
+          socket.disconnect();
+        }
       };
       const onConnectError = (error: Error) =>
         fail(new Error(`Socket.IO connection failed: ${error.message}`));
@@ -1113,7 +1065,7 @@ export class DocumentProvider implements FoundryProvider {
     const broadcast = parseDocumentBroadcast(payload);
     if (!broadcast) {
       if (!isRecord(payload) || !payload.error) {
-        this.markWorldDataStale();
+        this.worldDataStale = true;
       }
       return;
     }
@@ -1126,7 +1078,7 @@ export class DocumentProvider implements FoundryProvider {
       return;
     }
     if (!isRecord(payload) || !Array.isArray(payload.results)) {
-      this.markWorldDataStale();
+      this.worldDataStale = true;
       return;
     }
     for (const response of payload.results) {
@@ -1142,9 +1094,7 @@ export class DocumentProvider implements FoundryProvider {
     try {
       const status = applyDocumentBroadcastWithStatus(this.worldData, broadcast);
       if (status === 'unhandled') {
-        this.markWorldDataStale();
-      } else if (status === 'applied') {
-        this.worldDataRevision++;
+        this.worldDataStale = true;
       }
       logger.debug('Document broadcast processed', {
         type: broadcast.type,
@@ -1152,7 +1102,7 @@ export class DocumentProvider implements FoundryProvider {
         status,
       });
     } catch (error) {
-      this.markWorldDataStale();
+      this.worldDataStale = true;
       logger.warn('Failed to apply document broadcast to cached worldData', {
         type: broadcast.type,
         action: broadcast.action,
@@ -1185,7 +1135,6 @@ export class DocumentProvider implements FoundryProvider {
     }
 
     if (applyUserActivity(this.worldData, activity)) {
-      this.worldDataRevision++;
       logger.debug(
         `User ${activity.userId} is now ${activity.active ? 'active' : 'inactive'} (userActivity)`,
       );
@@ -1336,8 +1285,11 @@ export class DocumentProvider implements FoundryProvider {
   // ==========================================================================
 
   /**
-   * Requests a fresh snapshot through the world's acknowledgement callback.
-   * v14 retry delays share one deadline; no world broadcast listener is used.
+   * Re-emits 'world' on the existing socket to refresh the cached snapshot.
+   *
+   * Registers a one-shot 'world' listener and cleans it up on every exit
+   * path (success, error, timeout) via `socket.off()` so that repeated
+   * refreshes over a long-running session do not leak listener handles.
    */
   async refreshWorldData(): Promise<void> {
     assertOperationCurrent();
@@ -1346,16 +1298,11 @@ export class DocumentProvider implements FoundryProvider {
       throw new Error('Not connected — cannot refresh world data');
     }
     const epoch = this.generation;
-    const operationContext = captureOperationContext();
-    const request = new Promise<void>((resolve, reject) => {
+    const request = new Promise<WorldData>((resolve, reject) => {
       let settled = false;
-      let conflicts = 0;
-      let retryTimer: ReturnType<typeof setTimeout> | undefined;
-      const timeoutMs = this.config.timeout ?? 15000;
-      const deadline = Date.now() + timeoutMs;
       const cleanup = () => {
         clearTimeout(timeout);
-        clearTimeout(retryTimer);
+        socket.off('world', onWorld);
         this.pendingSocketRequests.delete(cancel);
       };
       const fail = (error: Error) => {
@@ -1368,14 +1315,11 @@ export class DocumentProvider implements FoundryProvider {
       };
       const cancel = () =>
         fail(new ProviderError('session_changed', 'The connection closed during world refresh'));
-      const busy = () =>
-        new ProviderError(
-          'snapshot_busy',
-          'World data kept changing during refresh; retry the read to obtain a current snapshot',
-        );
-      const expire = () => fail(conflicts > 0 ? busy() : new Error('Refresh timeout'));
-      const timeout = setTimeout(expire, timeoutMs);
-      const onWorld = (data: WorldData, revision: number) => {
+      const timeout = setTimeout(
+        () => fail(new Error('Refresh timeout')),
+        this.config.timeout ?? 15000,
+      );
+      const onWorld = (data: WorldData) => {
         if (settled) {
           return;
         }
@@ -1383,110 +1327,42 @@ export class DocumentProvider implements FoundryProvider {
           cancel();
           return;
         }
-        try {
-          operationContext?.assertCurrent();
-          if (Date.now() >= deadline) {
-            expire();
-            return;
-          }
-          const retryAfter = worldRetryDelay(data);
-          if (retryAfter !== undefined) {
-            if (retryAfter < deadline - Date.now()) {
-              retryTimer = setTimeout(requestWorld, retryAfter);
-            }
-            return;
-          }
-        } catch (error) {
-          fail(error instanceof Error ? error : new Error(String(error)));
-          return;
-        }
-        if (revision !== this.worldDataRevision) {
-          // The snapshot cutoff is unknown. Do not replay broadcasts over it
-          // or publish it as fresh after a newer change was already observed.
-          this.worldDataStale = this.worldData !== null;
-          conflicts++;
-          if (conflicts > WORLD_REFRESH_CONFLICT_RETRIES) {
-            fail(busy());
-          } else if (WORLD_REFRESH_CONFLICT_DELAY_MS < deadline - Date.now()) {
-            retryTimer = setTimeout(requestWorld, WORLD_REFRESH_CONFLICT_DELAY_MS);
-          }
-          return;
-        }
-        let counts: { actors: number; items: number };
-        try {
-          requireWorldIdentity(data);
-          const parsed = WorldDataSchema.safeParse(data);
-          if (!parsed.success) {
-            logger.warn('WorldData refresh failed schema validation — proceeding with raw data', {
-              issues: parsed.error.issues.map(
-                (issue) => `${issue.path.join('.')}: ${issue.message}`,
-              ),
-            });
-          }
-          // Evaluate the required collection shape before publishing anything.
-          counts = { actors: data.actors.length, items: data.items.length };
-          operationContext?.assertCurrent();
-          if (epoch !== this.generation || this.socket !== socket) {
-            cancel();
-            return;
-          }
-        } catch (error) {
-          if (epoch === this.generation && this.worldData !== null) {
-            this.markWorldDataStale();
-          }
-          fail(error instanceof Error ? error : new Error(String(error)));
-          return;
-        }
-        // Publish in the acknowledgement callback, without an await gap in
-        // which a newer broadcast could be applied and then overwritten.
-        this.worldData = data;
-        this.worldDataStale = false;
-        this.worldDataRevision++;
         settled = true;
         cleanup();
-        resolve();
-        logger.info('World data refreshed', counts);
+        resolve(data);
       };
       this.pendingSocketRequests.add(cancel);
-      const requestWorld = () => {
-        if (settled) {
-          return;
-        }
-        if (epoch !== this.generation || this.socket !== socket || !socket.connected) {
-          cancel();
-          return;
-        }
-        if (Date.now() >= deadline) {
-          expire();
-          return;
-        }
-        try {
-          operationContext?.assertCurrent();
-          let acknowledged = false;
-          const revision = this.worldDataRevision;
-          socket.emit('world', (data: WorldData) => {
-            if (!acknowledged) {
-              acknowledged = true;
-              onWorld(data, revision);
-            }
-          });
-        } catch (error) {
-          fail(error instanceof Error ? error : new Error(String(error)));
-        }
-      };
-      requestWorld();
+      socket.once('world', onWorld);
+      try {
+        assertOperationCurrent();
+        socket.emit('world');
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error(String(error)));
+      }
     });
-    await trackOperation(request);
+    const snapshot = await trackOperation(request);
     assertOperationCurrent();
     if (epoch !== this.generation) {
       throw new ProviderError('session_changed', 'Discarded an expired world refresh');
     }
-  }
-
-  /** Invalidation is also evidence that an in-flight snapshot can be older. */
-  private markWorldDataStale(): void {
-    this.worldDataRevision++;
-    this.worldDataStale = this.worldData !== null;
+    try {
+      requireWorldIdentity(snapshot);
+    } catch (error) {
+      this.worldDataStale = this.worldData !== null;
+      throw error;
+    }
+    const parsed = WorldDataSchema.safeParse(snapshot);
+    if (!parsed.success) {
+      logger.warn('WorldData refresh failed schema validation — proceeding with raw data', {
+        issues: parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+      });
+    }
+    this.worldData = snapshot;
+    this.worldDataStale = false;
+    logger.info('World data refreshed', {
+      actors: snapshot.actors.length,
+      items: snapshot.items.length,
+    });
   }
 
   getWorldData(): WorldData | null {
@@ -1841,7 +1717,7 @@ export class DocumentProvider implements FoundryProvider {
         // The socket can remain connected while only its acknowledgement is
         // lost. A mutation may have applied without a corresponding broadcast.
         if (epoch === this.generation && this.worldData !== null) {
-          this.markWorldDataStale();
+          this.worldDataStale = true;
         }
         reject(
           new ProviderError(
@@ -1917,30 +1793,13 @@ export class DocumentProvider implements FoundryProvider {
       operation: { broadcast: true, pack: null, modifiedTime: Date.now(), ...operation },
     };
     const epoch = this.generation;
-    const observeAcknowledgement = (raw: unknown) => {
-      const parsed = ModifyDocumentAckSchema.safeParse(raw);
-      const entries = parsed.success
-        ? 'results' in parsed.data
-          ? parsed.data.results
-          : [parsed.data]
-        : undefined;
-      // Foundry excludes the requester from mutation broadcasts. Invalidate
-      // inside the acknowledgement callback, before an older world request can
-      // publish its result. Only a pure, confirmed rejection leaves it fresh.
-      if (
-        epoch === this.generation &&
-        this.worldData !== null &&
-        (!entries?.some((entry) => entry.error) ||
-          entries.some((entry) => !entry.error && (entry.result?.length ?? 0) > 0))
-      ) {
-        this.markWorldDataStale();
-      }
-      onAcknowledged?.(raw);
-    };
     const ack = ModifyDocumentAckSchema.safeParse(
-      await this.emitWithAck<unknown>('modifyDocument', request, observeAcknowledgement),
+      await this.emitWithAck<unknown>('modifyDocument', request, onAcknowledged),
     );
     if (!ack.success) {
+      if (epoch === this.generation && this.worldData !== null) {
+        this.worldDataStale = true;
+      }
       throw new ProviderError(
         'outcome_unknown',
         `Unrecognized modifyDocument acknowledgement for ${action} ${type}; ` +
@@ -1971,6 +1830,9 @@ export class DocumentProvider implements FoundryProvider {
           : isRecord(value) && typeof value._id === 'string' && value._id.length > 0,
       )
     ) {
+      if (epoch === this.generation && this.worldData !== null) {
+        this.worldDataStale = true;
+      }
       throw new ProviderError(
         'outcome_unknown',
         `Malformed ${action} ${type} acknowledgement; the operation may have completed`,
@@ -2022,13 +1884,13 @@ export class DocumentProvider implements FoundryProvider {
    * @param actorId - 16-char alphanumeric actor document id
    * @param itemId - 16-char alphanumeric item document id
    * @param patch - shallow/nested JSON merge patch applied to `item.system`
-   * @returns the confirmed update delta, which may omit unchanged item fields
+   * @returns the updated item document
    */
   async updateActorItem(
     actorId: string,
     itemId: string,
     patch: Record<string, unknown>,
-  ): Promise<ActorItemUpdateResult> {
+  ): Promise<FoundryItem> {
     this.assertWriteable();
     if (!FOUNDRY_ID_PATTERN.test(actorId)) {
       throw new Error(`Invalid actorId format: ${actorId}`);
@@ -2042,7 +1904,7 @@ export class DocumentProvider implements FoundryProvider {
       diff: true,
       recursive: true,
     });
-    return result[0] as ActorItemUpdateResult;
+    return result[0] as FoundryItem;
   }
 
   /**
@@ -2203,82 +2065,32 @@ export class DocumentProvider implements FoundryProvider {
       context?.recordConfirmedCreation('Combat', combatId);
     };
 
-    try {
-      await this.modifyDocument(
-        'Combat',
-        'create',
-        { data: [{ scene: sceneId, active: true }] },
-        recordCombat,
-      );
-      if (!combatId) {
-        throw new ProviderError(
-          'outcome_unknown',
-          'The acknowledgement did not confirm a unique valid Combat id; creation may have completed',
-        );
-      }
-
-      let combatantCount = 0;
-      if (combatants.length > 0) {
-        if (epoch !== this.generation) {
-          throw new ProviderError(
-            'outcome_unknown',
-            'The connection changed after Combat creation; combatant creation was not dispatched',
-          );
-        }
-        const createdCombatants = await this.modifyDocument('Combatant', 'create', {
-          data: combatants,
-          parentUuid: `Combat.${combatId}`,
-        });
-        const ids = new Set<string>();
-        for (const combatant of createdCombatants) {
-          if (
-            !isRecord(combatant) ||
-            typeof combatant._id !== 'string' ||
-            !FOUNDRY_ID_PATTERN.test(combatant._id) ||
-            ids.has(combatant._id)
-          ) {
-            throw new ProviderError(
-              'outcome_unknown',
-              'The combatant acknowledgement did not confirm distinct valid document ids',
-            );
-          }
-          ids.add(combatant._id);
-        }
-        combatantCount = ids.size;
-        if (combatantCount > combatants.length) {
-          throw new ProviderError(
-            'outcome_unknown',
-            'The combatant acknowledgement contained more documents than requested',
-          );
-        }
-        if (combatantCount < combatants.length) {
-          throw new ProviderError(
-            'partial_failure',
-            `Only ${combatantCount} of ${combatants.length} combatants were confirmed`,
-          );
-        }
-      }
-      return { combatId, combatantCount };
-    } catch (error) {
-      if (!combatId) {
-        throw error;
-      }
-      const code =
-        error instanceof ProviderError &&
-        (error.code === 'execution_rejected' || error.code === 'partial_failure')
-          ? 'partial_failure'
-          : 'outcome_unknown';
-      const detail = error instanceof Error ? error.message : 'Unrecognized failure';
+    await this.modifyDocument(
+      'Combat',
+      'create',
+      { data: [{ scene: sceneId, active: true }] },
+      recordCombat,
+    );
+    if (!combatId) {
       throw new ProviderError(
-        code,
-        `Combat.${combatId} was created. ` +
-          (code === 'partial_failure'
-            ? `Encounter setup is incomplete (${combatants.length} combatants requested). `
-            : `The combatant outcome is unknown (${combatants.length} requested). `) +
-          `${detail}. No automatic retry or cleanup was performed; inspect the encounter before continuing.`,
-        { cause: error },
+        'outcome_unknown',
+        'The acknowledgement did not confirm a unique valid Combat id; creation may have completed',
       );
     }
+    if (combatants.length > 0) {
+      if (epoch !== this.generation) {
+        throw new ProviderError(
+          'outcome_unknown',
+          `The connection changed after creating Combat.${combatId}; combatant creation was not dispatched`,
+        );
+      }
+      await this.modifyDocument('Combatant', 'create', {
+        data: combatants,
+        parentUuid: `Combat.${combatId}`,
+      });
+    }
+
+    return { combatId, combatantCount: combatants.length };
   }
 
   // ==========================================================================

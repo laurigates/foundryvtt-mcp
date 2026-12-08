@@ -171,17 +171,12 @@ function sanitize(doc: Record<string, unknown>): Record<string, unknown> {
 
 /**
  * Recursively merges `patch` into `target`, matching FoundryVTT's own update
- * semantics: keys merge, explicit `null` values remain null, arrays replace
- * wholesale, and `-=field` removes a field. Nullable fields such as combat turn
- * and initiative are values, not document-field deletion instructions. Dotted
- * paths are not interpreted here and require reconciliation from a snapshot.
+ * semantics: keys merge, `null` deletes, arrays replace wholesale.
  *
  * Prototype-polluting keys are dropped rather than merged (see
  * {@link FORBIDDEN_KEYS}).
- * @returns whether any update path was unsupported
  */
-function mergePatch(target: Record<string, unknown>, patch: Record<string, unknown>): boolean {
-  let unhandled = false;
+function mergePatch(target: Record<string, unknown>, patch: Record<string, unknown>): void {
   for (const [key, value] of Object.entries(patch)) {
     // Literal comparisons rather than FORBIDDEN_KEYS.has: static analysis only
     // follows a guard it can see, and without one this assignment is reported
@@ -189,28 +184,16 @@ function mergePatch(target: Record<string, unknown>, patch: Record<string, unkno
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
       continue;
     }
-    if (key.includes('.')) {
-      unhandled = true;
+    if (value === null) {
+      delete target[key];
       continue;
     }
-    if (key.startsWith('-=')) {
-      const field = key.slice(2);
-      if (!field || FORBIDDEN_KEYS.has(field)) {
-        unhandled = true;
-        continue;
-      }
-      delete target[field];
-      continue;
-    }
-    if (isRecord(value)) {
-      const nested = isRecord(target[key]) ? target[key] : {};
-      unhandled = mergePatch(nested as Record<string, unknown>, value) || unhandled;
-      target[key] = nested;
+    if (isRecord(value) && isRecord(target[key])) {
+      mergePatch(target[key] as Record<string, unknown>, value);
       continue;
     }
     target[key] = value;
   }
-  return unhandled;
 }
 
 /**
@@ -252,7 +235,7 @@ function applyToCollection(
     if (action === 'create') {
       // Upsert, not push — re-applying a create must not duplicate the document.
       if (existing) {
-        unhandled = mergePatch(existing, doc) || unhandled;
+        mergePatch(existing, doc);
       } else {
         collection.push(sanitize(doc));
       }
@@ -262,7 +245,7 @@ function applyToCollection(
 
     // update: FoundryVTT broadcasts the diff, so merge rather than replace.
     if (existing) {
-      unhandled = mergePatch(existing, doc) || unhandled;
+      mergePatch(existing, doc);
       changed = true;
     } else {
       // A diff cannot reconstruct a document missing from this snapshot.

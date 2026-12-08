@@ -175,62 +175,7 @@ function responseError(response: Awaited<ReturnType<ToolCatalog['call']>>) {
   return (JSON.parse(text.text) as { error: { code: string; message: string } }).error;
 }
 
-describe('native Combat creation outcomes', () => {
-  it('reports a confirmed subset as partial failure with actual and requested counts', async () => {
-    const { catalog, transport } = await fixture({ result: [{ _id: COMBATANT_IDS[0] }] });
-    const error = responseError(await catalog.call('start_combat', { sceneId: SCENE_ID }));
-    expect(error.code).toBe('partial_failure');
-    expect(error.message).toContain(`Combat.${COMBAT_ID}`);
-    expect(error.message).toContain('1 of 2 combatants');
-    expect(transport.writes.map(({ type, action }) => ({ type, action }))).toEqual([
-      { type: 'Combat', action: 'create' },
-      { type: 'Combatant', action: 'create' },
-    ]);
-  });
-
-  it('reports a rejected second write as partial failure and retains the created Combat id', async () => {
-    const { catalog, transport } = await fixture({
-      result: [],
-      error: { message: 'Fixture combatant creation rejected' },
-    });
-    const error = responseError(await catalog.call('start_combat', { sceneId: SCENE_ID }));
-    expect(error.code).toBe('partial_failure');
-    expect(error.message).toContain(`Combat.${COMBAT_ID}`);
-    expect(error.message).toContain('Fixture combatant creation rejected');
-    expect(transport.writes).toHaveLength(2);
-  });
-
-  it.each([
-    ['empty', { result: [] }],
-    ['missing id', { result: [{ tokenId: TOKEN_IDS[0] }] }],
-    ['invalid id', { result: [{ _id: 'short' }] }],
-    ['duplicate ids', { result: COMBATANT_IDS.map(() => ({ _id: COMBATANT_IDS[0] })) }],
-    ['too many ids', { result: [...COMBATANT_IDS, 'combatantCCCCCCC'].map((_id) => ({ _id })) }],
-  ])(
-    'keeps %s Combatant acknowledgements uncertain with the parent id preserved',
-    async (_case, ack) => {
-      const { catalog, transport } = await fixture(ack);
-      const error = responseError(await catalog.call('start_combat', { sceneId: SCENE_ID }));
-      expect(error.code).toBe('outcome_unknown');
-      expect(error.message).toContain(`Combat.${COMBAT_ID}`);
-      expect(error.message).toContain('combatant');
-      expect(transport.writes).toHaveLength(2);
-    },
-  );
-
-  it('returns complete success only for distinct valid Combatant acknowledgements', async () => {
-    const { provider, transport } = await fixture({
-      result: COMBATANT_IDS.map((_id) => ({ _id })),
-    });
-    await expect(
-      provider.startCombat(
-        SCENE_ID,
-        TOKEN_IDS.map((tokenId) => ({ tokenId, sceneId: SCENE_ID })),
-      ),
-    ).resolves.toEqual({ combatId: COMBAT_ID, combatantCount: 2 });
-    expect(transport.writes).toHaveLength(2);
-  });
-
+describe('Combat creation across session changes', () => {
   it('preserves the parent id when a reconnect cancels the pending second write', async () => {
     const { catalog, manager, transport } = await fixture({
       result: COMBATANT_IDS.map((_id) => ({ _id })),

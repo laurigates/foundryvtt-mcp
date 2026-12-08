@@ -1,5 +1,23 @@
 # Provider revision: readiness and proposed pull request sequence
 
+## Group A extraction
+
+The combined implementation and the live results below are preserved at
+`dbfd249`. The provider branch now tracks the multiworld work separately from
+these native fixes:
+
+| Fix | Standalone branch in the p4535992 fork |
+| --- | --- |
+| A1. Session cookie renewal | `fix/group-a1-session-renewal` |
+| A2. MCP stdio output | `fix/group-a2-stdio-output` |
+| A3. Native snapshots and document mutations | `fix/group-a3-native-documents` |
+
+The per-target generation checks, cancellation and scoped recovery metadata
+belong to the provider implementation. The live harness and its fixture
+safeguards remain here. The recorded live runs exercised A and B together;
+repeat those checks after integrating the standalone fixes into the native
+provider.
+
 ## Baseline and decision
 
 This audit starts from `0c4d7a331b3a8de89d33768a65abc31cccd1625b` on
