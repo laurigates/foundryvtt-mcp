@@ -82,6 +82,199 @@ function buildMockSocket(users: Array<{ _id: string; name: string }>) {
   return { socket, emit };
 }
 
+describe('authenticateFoundry — session rotation after a successful login', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockJoinCookieResponse();
+    mockJoinPostSuccess();
+  });
+
+  afterEach(() => {
+    vi.resetAllMocks();
+  });
+
+  function successfulLoginCookie(header: unknown) {
+    mockAxios.post = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: { 'set-cookie': header },
+      data: { status: 'success', redirect: '/game' },
+    });
+  }
+
+  it('keeps the guest cookie for username lookup and POST, then returns the rotated session', async () => {
+    const { socket } = buildMockSocket([{ _id: 'abc123DEF456ghij', name: 'Gamemaster' }]);
+    mockIo.mockReturnValue(socket);
+    successfulLoginCookie(['session=rotated-session-fixture; Path=/; HttpOnly; SameSite=Strict']);
+
+    const result = await authenticateFoundry('http://localhost:30000', 'Gamemaster', 'pw');
+
+    expect(mockIo).toHaveBeenCalledWith(
+      'http://localhost:30000',
+      expect.objectContaining({
+        query: { session: 'test-session-cookie' },
+        extraHeaders: { Cookie: 'session=test-session-cookie' },
+      }),
+    );
+    expect(mockAxios.post).toHaveBeenCalledWith(
+      'http://localhost:30000/join',
+      expect.objectContaining({ userid: 'abc123DEF456ghij' }),
+      expect.objectContaining({
+        headers: expect.objectContaining({ Cookie: 'session=test-session-cookie' }),
+      }),
+    );
+    expect(result).toEqual({ userId: 'abc123DEF456ghij', session: 'rotated-session-fixture' });
+    expect(sessionSocketOptions(result.session)).toMatchObject({
+      query: { session: 'rotated-session-fixture' },
+      extraHeaders: { Cookie: 'session=rotated-session-fixture' },
+    });
+    expect(socket.disconnect).toHaveBeenCalledOnce();
+    const logs = JSON.stringify([
+      vi.mocked(logger.debug).mock.calls,
+      vi.mocked(logger.info).mock.calls,
+      vi.mocked(logger.warn).mock.calls,
+      vi.mocked(logger.error).mock.calls,
+    ]);
+    expect(logs).not.toContain('test-session-cookie');
+    expect(logs).not.toContain('rotated-session-fixture');
+  });
+
+  it.each([
+    {
+      label: 'single string',
+      header: 'session=rotated-session-fixture; Path=/; HttpOnly',
+    },
+    {
+      label: 'separate cookies including lookalike names',
+      header: [
+        'mysession=unrelated-session-fixture; Path=/',
+        'session-token=unrelated-token-fixture; Path=/',
+        'session=rotated-session-fixture; Path=/; HttpOnly',
+        'preference=compact; Path=/',
+      ],
+    },
+    {
+      label: 'combined cookies with an Expires comma',
+      header:
+        'preference=compact; Expires=Wed, 21 Oct 2099 07:28:00 GMT, session=rotated-session-fixture; Expires=Wed, 21 Oct 2099 07:28:00 GMT; Path=/, other=present; Path=/',
+    },
+    {
+      label: 'quoted value',
+      header: 'session="rotated-session-fixture"; Path=/',
+    },
+  ])('uses the POST session for direct userId authentication: $label', async ({ header }) => {
+    successfulLoginCookie(header);
+    const result = await authenticateFoundry('http://localhost:30000', 'abc123DEF456ghij', 'pw');
+    expect(result.session).toBe('rotated-session-fixture');
+    expect(mockIo).not.toHaveBeenCalled();
+  });
+
+  it('preserves the guest session for legacy responses without Set-Cookie', async () => {
+    const result = await authenticateFoundry('http://localhost:30000', 'abc123DEF456ghij', 'pw');
+    expect(result.session).toBe('test-session-cookie');
+  });
+
+  it('ignores other cookie names and cookie values containing the word session', async () => {
+    successfulLoginCookie([
+      'mysession=unrelated-session-fixture; Path=/',
+      'session-token=unrelated-token-fixture; Path=/',
+      'preference=session=unrelated-value-fixture; Path=/',
+      'Session=case-sensitive-name-fixture; Path=/',
+    ]);
+    const result = await authenticateFoundry('http://localhost:30000', 'abc123DEF456ghij', 'pw');
+    expect(result.session).toBe('test-session-cookie');
+  });
+
+  it('uses the same exact-name parser for the initial GET session', async () => {
+    mockAxios.get = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: {
+        'set-cookie': [
+          'mysession=unrelated-session-fixture; Path=/',
+          'session-token=unrelated-token-fixture; Path=/',
+          'session=initial-session-fixture; Path=/',
+        ],
+      },
+      data: {},
+    });
+    const result = await authenticateFoundry('http://localhost:30000', 'abc123DEF456ghij', 'pw');
+    expect(result.session).toBe('initial-session-fixture');
+    expect(mockAxios.post.mock.calls[0]?.[2]?.headers?.Cookie).toBe(
+      'session=initial-session-fixture',
+    );
+  });
+
+  it('rejects an initial response that contains only a session-prefixed cookie', async () => {
+    mockAxios.get = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: { 'set-cookie': 'mysession=unrelated-session-fixture; Path=/' },
+      data: {},
+    });
+    await expect(
+      authenticateFoundry('http://localhost:30000', 'abc123DEF456ghij', 'pw'),
+    ).rejects.toThrow(/session cookie/);
+    expect(mockAxios.post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'empty session', header: 'session=; Path=/' },
+    { label: 'empty quoted session', header: 'session=""; Path=/' },
+    { label: 'missing value separator', header: 'session; Path=/' },
+    { label: 'whitespace in value', header: 'session=private-fixture value; Path=/' },
+    { label: 'unclosed quote', header: 'session="private-fixture-value; Path=/' },
+    { label: 'header injection', header: 'session=private-fixture-value\r\nOther: injected' },
+    { label: 'zero Max-Age', header: 'session=private-fixture-value; Max-Age=0' },
+    {
+      label: 'zero Max-Age despite a future Expires date',
+      header: 'session=private-fixture-value; Max-Age=0; Expires=Wed, 21 Oct 2099 07:28:00 GMT',
+    },
+    { label: 'negative Max-Age', header: 'session=private-fixture-value; Max-Age=-1' },
+    { label: 'invalid Max-Age', header: 'session=private-fixture-value; Max-Age=not-a-number' },
+    {
+      label: 'expired session',
+      header: 'session=private-fixture-value; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+    },
+    { label: 'invalid expiry', header: 'session=private-fixture-value; Expires=not-a-date' },
+    {
+      label: 'conflicting lifetime attributes',
+      header: 'session=private-fixture-value; Max-Age=60; Max-Age=0',
+    },
+    {
+      label: 'ambiguous duplicate sessions',
+      header: ['session=private-fixture-value; Path=/', 'session=other-fixture-value; Path=/'],
+    },
+    {
+      label: 'explicit clearing alongside another cookie',
+      header: ['preference=compact; Path=/', 'session=; Max-Age=0; Path=/'],
+    },
+    { label: 'invalid header type', header: 17 },
+  ])('never revives the guest session after $label', async ({ header }) => {
+    successfulLoginCookie(header);
+    let failure: unknown;
+    try {
+      await authenticateFoundry('http://localhost:30000', 'abc123DEF456ghij', 'pw');
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(Error);
+    expect(String(failure)).toMatch(/session cookie/);
+    expect(String(failure)).not.toContain('private-fixture-value');
+    expect(String(failure)).not.toContain('test-session-cookie');
+    expect(logger.info).not.toHaveBeenCalledWith(
+      'FoundryVTT authentication successful',
+      expect.anything(),
+    );
+    expect(JSON.stringify(vi.mocked(logger.debug).mock.calls)).not.toContain('private-fixture');
+  });
+
+  it('honors a positive Max-Age over an old Expires date', async () => {
+    successfulLoginCookie(
+      'session=rotated-session-fixture; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT',
+    );
+    const result = await authenticateFoundry('http://localhost:30000', 'abc123DEF456ghij', 'pw');
+    expect(result.session).toBe('rotated-session-fixture');
+  });
+});
+
 describe('authenticateFoundry — plaintext HTTP warning (CN-3)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
