@@ -219,11 +219,14 @@ describe('FoundryClient token mutations', () => {
           operation?: {
             updates?: Array<Record<string, unknown>>;
             data?: Array<Record<string, unknown>>;
+            ids?: string[];
           };
         }
       ).operation;
-      const result = op?.updates ?? op?.data ?? [];
-      cb({ result: [result[0] ?? { _id: EFFECT_ID }] });
+      const documents = op?.updates ?? op?.data;
+      cb({
+        result: documents ? documents.map((doc) => ({ _id: EFFECT_ID, ...doc })) : (op?.ids ?? []),
+      });
     }) as SocketEmitMock);
     if (opts.connected !== false) {
       (client as unknown as { socket: { connected: boolean; emit: SocketEmitMock } }).socket = {

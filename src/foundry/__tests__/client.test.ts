@@ -942,76 +942,57 @@ describe('FoundryClient', () => {
     });
   });
 
-  describe('refreshWorldData listener cleanup', () => {
-    /**
-     * Builds a minimal mock socket that records `once`/`off`/`emit` calls and
-     * lets the test trigger the registered 'world' handler manually.
-     */
+  describe('refreshWorldData acknowledgement cleanup', () => {
     function buildMockSocket() {
-      const listeners = new Map<string, (...args: unknown[]) => void>();
+      const acknowledgements: Array<(data: unknown) => void> = [];
       const socket = {
         connected: true,
-        once: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
-          listeners.set(event, handler);
-          return socket;
+        once: vi.fn(),
+        off: vi.fn(),
+        emit: vi.fn((_event: string, acknowledge: (data: unknown) => void) => {
+          acknowledgements.push(acknowledge);
         }),
-        off: vi.fn((event: string, _handler: (...args: unknown[]) => void) => {
-          listeners.delete(event);
-          return socket;
-        }),
-        emit: vi.fn(),
         disconnect: vi.fn(),
       };
-      return { socket, listeners };
+      return { socket, acknowledgements };
     }
 
-    it('removes the world listener on the success path', async () => {
+    const snapshot = {
+      userId: 'test-user',
+      actors: [],
+      scenes: [],
+      items: [],
+      journal: [],
+      messages: [],
+      combats: [],
+      users: [],
+      activeUsers: [],
+      macros: [],
+      playlists: [],
+      tables: [],
+      folders: [],
+    };
+
+    it('uses the acknowledgement without installing a world-event listener', async () => {
       client = new FoundryClient({ baseUrl: 'http://localhost:30000', timeout: 50 });
-      const { socket, listeners } = buildMockSocket();
-      // Inject the mock socket — bypasses the real Socket.IO connect path.
-      (client as unknown as { socket: typeof socket }).socket = socket;
-
+      const { socket, acknowledgements } = buildMockSocket();
+      Reflect.set(client, 'socket', socket);
       const refresh = client.refreshWorldData();
-
-      // Trigger the 'world' event handler with a minimal valid WorldData payload.
-      const handler = listeners.get('world');
-      expect(handler).toBeDefined();
-      handler?.({
-        userId: 'test-user',
-        actors: [],
-        scenes: [],
-        items: [],
-        journal: [],
-        messages: [],
-        combats: [],
-        users: [],
-        activeUsers: [],
-        macros: [],
-        playlists: [],
-        tables: [],
-        folders: [],
-      });
-
+      acknowledgements[0]?.(snapshot);
       await refresh;
-
-      expect(socket.once).toHaveBeenCalledWith('world', expect.any(Function));
-      const registeredHandler = socket.once.mock.calls[0]?.[1];
-      expect(socket.off).toHaveBeenCalledWith('world', registeredHandler);
-      expect(listeners.has('world')).toBe(false);
+      expect(client.getWorldData()).toBe(snapshot);
+      expect(socket.emit).toHaveBeenCalledWith('world', expect.any(Function));
+      expect(socket.once).not.toHaveBeenCalled();
     });
 
-    it('removes the world listener on the timeout path', async () => {
-      // Short timeout so the test runs fast; never trigger the 'world' event.
+    it('ignores a late acknowledgement after timeout without leaking a world listener', async () => {
       client = new FoundryClient({ baseUrl: 'http://localhost:30000', timeout: 25 });
-      const { socket, listeners } = buildMockSocket();
-      (client as unknown as { socket: typeof socket }).socket = socket;
-
+      const { socket, acknowledgements } = buildMockSocket();
+      Reflect.set(client, 'socket', socket);
       await expect(client.refreshWorldData()).rejects.toThrow('Refresh timeout');
-
-      expect(socket.once).toHaveBeenCalledWith('world', expect.any(Function));
-      const registeredHandler = socket.once.mock.calls[0]?.[1];
-      expect(socket.off).toHaveBeenCalledWith('world', registeredHandler);
-      expect(listeners.has('world')).toBe(false);
+      acknowledgements[0]?.(snapshot);
+      expect(client.getWorldData()).toBeNull();
+      expect(socket.once).not.toHaveBeenCalled();
     });
   });
 

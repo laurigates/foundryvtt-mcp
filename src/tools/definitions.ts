@@ -237,7 +237,7 @@ export const compendiumTools = [
  * and an active Socket.IO connection; mutations use `modifyDocument`)
  *
  * The canonical mutation target is the D&D 5e v4+ activity schema. Item
- * `system` patches honour JSON-merge-patch semantics on nested paths.
+ * `system` patches use Foundry recursive update semantics on nested paths.
  */
 export const itemMutationTools = [
   {
@@ -285,7 +285,7 @@ export const itemMutationTools = [
   {
     name: 'update_actor_item',
     description:
-      "Apply a JSON merge patch to an item's system data on an actor: nested paths such as activities.{id}.consumption.targets are supported, values are absolute (arrays replace, null deletes). Use when: changing fields on an item the actor already owns, given actorId + itemId. Do not use when: adding a new item (create_actor_item) or removing one (delete_actor_item). Canonical target: D&D 5e v4+ activity schema. " +
+      "Apply a Foundry recursive patch to an item's system data on an actor: nested paths such as activities.{id}.consumption.targets are supported, values are absolute (arrays replace, null stays null, and a nested -=field key removes that field). Use when: changing fields on an item the actor already owns, given actorId + itemId. Do not use when: adding a new item (create_actor_item) or removing one (delete_actor_item). Canonical target: D&D 5e v4+ activity schema. " +
       WRITE_GATE,
     inputSchema: {
       type: 'object',
@@ -301,7 +301,7 @@ export const itemMutationTools = [
         patch: {
           type: 'object',
           description:
-            'JSON merge patch applied to item.system; nested paths supported (e.g. activities.{id}.consumption.targets)',
+            'Foundry recursive patch applied to item.system; null is a value and -=field removes a field; nested paths supported (e.g. activities.{id}.consumption.targets)',
         },
       },
       required: ['actorId', 'itemId', 'patch'],
