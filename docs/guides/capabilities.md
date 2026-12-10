@@ -1,6 +1,6 @@
 # FoundryVTT MCP capability matrix (verified against source)
 
-This document distinguishes **MCP tools that are exposed and implemented** from capabilities of Foundry VTT in general. It is based on this repository's `src/tools/definitions.ts`, `src/tools/availability.ts`, `src/foundry/capabilities.ts`, `src/tools/handlers/` and `src/foundry/client.ts`. The source revision exposes **33 tools (22 read/query/utility and 11 write tools)** and **9 MCP resources**.
+This document distinguishes **MCP tools that are exposed and implemented** from capabilities of Foundry VTT in general. It is based on this repository's `src/tools/definitions.ts`, `src/tools/availability.ts`, `src/foundry/capabilities.ts`, `src/tools/handlers/` and `src/foundry/client.ts`. The source revision exposes **39 tools (23 read/query/utility and 16 write tools)** and **9 MCP resources**.
 
 **Evidence level:** implementation and routing inspected, and the per-mode tables below are pinned by tests (see [Keeping this page true](#keeping-this-page-true)). This is **not** a claim that all operations passed live end-to-end tests on every Foundry core version, world, system or combination of modules; dual mode has not yet run against a live Foundry and bridge. A method that exists internally but is not available via `tools/list` is not counted as an MCP tool.
 
@@ -51,6 +51,7 @@ Fallbacks after a failed bridge call are not shown.
 | `search_world` | socket | socket | hidden |
 | `get_world_summary` | socket | socket | hidden |
 | `refresh_world_data` | socket | socket | hidden |
+| `list_scenes` | socket | socket | hidden |
 | `search_compendium` | hidden | rest | rest |
 | `get_recent_logs` | hidden | rest | rest |
 | `search_logs` | hidden | rest | rest |
@@ -66,6 +67,11 @@ Fallbacks after a failed bridge call are not shown.
 | `set_initiative` | socket [write opt-in] | socket [write opt-in] | hidden |
 | `move_token` | socket [write opt-in] | socket [write opt-in] | hidden |
 | `apply_status_effect` | socket [write opt-in] | socket [write opt-in] | hidden |
+| `activate_scene` | socket [write opt-in] | socket [write opt-in] | hidden |
+| `ensure_actor` | socket [write opt-in] | socket [write opt-in] | hidden |
+| `place_tokens` | socket [write opt-in] | socket [write opt-in] | hidden |
+| `update_tokens` | socket [write opt-in] | socket [write opt-in] | hidden |
+| `delete_tokens` | socket [write opt-in] | socket [write opt-in] | hidden |
 
 **Bridge route fixes released and checked live.** Two bridge defects affected these tools: diagnostics routing and the missing compendium route ([laurigates/foundryvtt-local-rest-api#6](https://github.com/laurigates/foundryvtt-local-rest-api/issues/6); `search_compendium`, `get_recent_logs`, `search_logs`, `get_system_health` and the system-health part of `get_health_status`), and actor reads that failed validation and ignored search filters ([laurigates/foundryvtt-local-rest-api#8](https://github.com/laurigates/foundryvtt-local-rest-api/issues/8); the prepared values in `get_actor_details` and `search_actors`). Both were fixed in its [PR #4](https://github.com/laurigates/foundryvtt-local-rest-api/pull/4) and shipped in v2.1.0. Dual mode was checked by hand on 2026-11-26 against a live dnd5e world: `get_health_status`, `get_actor_details` (prepared AC and save totals), `search_compendium`, `roll_dice` (Foundry's dice engine), `get_system_health` and `get_recent_logs` answered through the bridge. `search_actors`, `search_logs` and prepared max HP were not part of that check, and the parity integration test has still not run live.
 

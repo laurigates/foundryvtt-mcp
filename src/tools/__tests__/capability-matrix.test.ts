@@ -98,6 +98,7 @@ const TOOL_MATRIX: Readonly<Record<string, Row>> = {
   search_world: WORLD_SNAPSHOT,
   get_world_summary: WORLD_SNAPSHOT,
   refresh_world_data: WORLD_SNAPSHOT,
+  list_scenes: WORLD_SNAPSHOT,
 
   search_compendium: BRIDGE_ONLY,
   get_recent_logs: BRIDGE_ONLY,
@@ -115,6 +116,11 @@ const TOOL_MATRIX: Readonly<Record<string, Row>> = {
   set_initiative: WRITE,
   move_token: WRITE,
   apply_status_effect: WRITE,
+  activate_scene: WRITE,
+  ensure_actor: WRITE,
+  place_tokens: WRITE,
+  update_tokens: WRITE,
+  delete_tokens: WRITE,
 };
 
 /**

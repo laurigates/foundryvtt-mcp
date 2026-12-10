@@ -2,7 +2,15 @@ import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it, vi } from 'vitest';
 import { FoundryClient } from '../../../foundry/client.js';
 import type { WorldActor, WorldEffect, WorldScene } from '../../../foundry/types.js';
-import { handleApplyStatusEffect, handleMoveToken } from '../token-mutations.js';
+import { handleActivateScene, handleGetSceneInfo, handleListScenes } from '../scenes.js';
+import {
+  handleApplyStatusEffect,
+  handleDeleteTokens,
+  handleEnsureActor,
+  handleMoveToken,
+  handlePlaceTokens,
+  handleUpdateTokens,
+} from '../token-mutations.js';
 
 const SCENE_ID = 'ssssssssssssssss'; // 16 alphanumeric chars
 const TOKEN_ID = 'tttttttttttttttt';
@@ -332,5 +340,97 @@ describe('FoundryClient token mutations', () => {
     await expect(client.deleteActorEffect(`Actor.${ACTOR_ID}`, 'short')).rejects.toThrow(
       /Invalid effectId/,
     );
+  });
+
+  it('ensureActor finds existing actor or creates a sized NPC actor via modifyDocument', async () => {
+    const { client, emit } = buildClient({});
+    (client as unknown as { worldData: Record<string, unknown> }).worldData = {
+      actors: [{ _id: ACTOR_ID, name: 'Existing Goblin', type: 'npc', system: {} }],
+      scenes: [],
+    };
+    const found = await client.ensureActor({ name: 'Existing Goblin' });
+    expect(found._id).toBe(ACTOR_ID);
+    expect(emit).not.toHaveBeenCalled();
+
+    const created = await client.ensureActor({
+      name: 'New Ogre',
+      size: 'large',
+      hp: 59,
+      ac: 11,
+      cr: 2,
+    });
+    expect(created).toBeDefined();
+    const [, body] = emit.mock.calls[0] as unknown[] as [string, Record<string, unknown>];
+    expect(body).toMatchObject({
+      type: 'Actor',
+      action: 'create',
+    });
+  });
+
+  it('placeTokens, updateTokens, deleteTokens and activateScene emit modifyDocument requests', async () => {
+    const { client, emit } = buildClient({});
+    const scene = {
+      _id: SCENE_ID,
+      name: 'Low Lantern',
+      active: true,
+      navigation: true,
+      width: 2000,
+      height: 2000,
+      padding: 0,
+      darkness: 0,
+      globalLight: true,
+      grid: { size: 100, type: 1, distance: 5, units: 'ft' },
+      tokens: [{ _id: TOKEN_ID, name: 'Bandit', x: 100, y: 100 }],
+      notes: [{ _id: 'nnnnnnnnnnnnnnnn', text: 'L1. Main Deck', x: 250, y: 250 }],
+      walls: [{ _id: 'wwwwwwwwwwwwwwww', c: [0, 0, 500, 0], move: 20 }],
+    };
+    (client as unknown as { worldData: Record<string, unknown> }).worldData = {
+      actors: [
+        {
+          _id: ACTOR_ID,
+          name: 'Bandit',
+          type: 'npc',
+          img: 'bandit.webp',
+          system: {},
+          prototypeToken: { width: 1, height: 1, texture: { src: 'bandit.webp' } },
+        },
+      ],
+      scenes: [scene],
+    };
+
+    const placed = await handlePlaceTokens(
+      {
+        sceneId: 'Low Lantern',
+        tokens: [{ name: 'Bandit 1', actorName: 'Bandit', gridCol: 3, gridRow: 4, count: 2 }],
+      },
+      client,
+    );
+    expect(placed.content[0]?.text).toContain('"createdCount": 1');
+
+    const updated = await handleUpdateTokens(
+      {
+        sceneId: SCENE_ID,
+        updates: [{ id: TOKEN_ID, gridCol: 5, gridRow: 6, hidden: false }],
+      },
+      client,
+    );
+    expect(updated.content[0]?.text).toContain('"updatedCount": 1');
+
+    const deleted = await handleDeleteTokens({ sceneId: SCENE_ID, deleteAll: true }, client);
+    expect(deleted.content[0]?.text).toContain('"deletedCount": 1');
+
+    const activated = await handleActivateScene({ sceneId: 'Low Lantern' }, client);
+    expect(activated.content[0]?.text).toContain('Scene Activated');
+
+    const listed = await handleListScenes({ query: 'Low' }, client);
+    expect(listed.content[0]?.text).toContain('Low Lantern');
+
+    const info = await handleGetSceneInfo({ sceneId: 'Low Lantern' }, client);
+    expect(info.content[0]?.text).toContain('Room Areas');
+    expect(info.content[0]?.text).toContain('L1. Main Deck');
+
+    const ensured = await handleEnsureActor({ name: 'Bandit' }, client);
+    expect(ensured.content[0]?.text).toContain('Bandit');
+    expect(emit).toHaveBeenCalled();
   });
 });

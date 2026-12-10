@@ -42,7 +42,10 @@ import type {
   DocumentVisibility,
   FoundryActor,
   FoundryItem,
+  FoundryRoomArea,
   FoundryScene,
+  FoundrySceneNote,
+  FoundryToken,
   FoundryWorld,
   ItemSearchResult,
   JournalPageCreateSource,
@@ -1440,7 +1443,25 @@ export class FoundryClient {
       );
     }
     const primary = responses.find((response) => !response.sideEffect);
-    return primary?.result ?? [];
+    const result = primary?.result ?? [];
+    if (this.worldData) {
+      for (const response of responses) {
+        if (response.result) {
+          const parentUuid =
+            typeof operation.parentUuid === 'string' ? operation.parentUuid : undefined;
+          const broadcast: DocumentBroadcast = {
+            type,
+            action,
+            result: response.result,
+          };
+          if (parentUuid) {
+            broadcast.parentUuid = parentUuid;
+          }
+          applyDocumentBroadcast(this.worldData, broadcast);
+        }
+      }
+    }
+    return result;
   }
 
   // ==========================================================================
@@ -1724,6 +1745,333 @@ export class FoundryClient {
   }
 
   /**
+   * Resolves a scene from cached worldData by 16-char `_id`, exact/substring
+   * name match, or `"current"` / `"active"` / `undefined` (active scene).
+   */
+  resolveWorldScene(sceneIdOrName?: string): WorldScene {
+    if (!this.worldData) {
+      throw new Error('Not connected — no world data available');
+    }
+    if (!sceneIdOrName || sceneIdOrName === 'current' || sceneIdOrName === 'active') {
+      const active = this.worldData.scenes.find((s) => s.active) ?? this.worldData.scenes[0];
+      if (!active) {
+        throw new Error('No active scene');
+      }
+      return active;
+    }
+    const byId = this.worldData.scenes.find((s) => s._id === sceneIdOrName);
+    if (byId) {
+      return byId;
+    }
+    const q = sceneIdOrName.toLowerCase();
+    const byName =
+      this.worldData.scenes.find((s) => s.name.toLowerCase() === q) ??
+      this.worldData.scenes.find((s) => s.name.toLowerCase().includes(q));
+    if (!byName) {
+      throw new Error(`Scene not found: ${sceneIdOrName}`);
+    }
+    return byName;
+  }
+
+  /**
+   * Activates a scene by ID or name via the `modifyDocument` Socket.IO protocol.
+   */
+  async activateScene(sceneIdOrName: string): Promise<FoundryScene> {
+    this.assertWriteable();
+    const scene = this.resolveWorldScene(sceneIdOrName);
+    await this.modifyDocument('Scene', 'update', {
+      updates: [{ _id: scene._id, active: true }],
+      diff: true,
+      recursive: true,
+    });
+    for (const s of this.worldData?.scenes ?? []) {
+      s.active = s._id === scene._id;
+    }
+    return worldSceneToFoundry(scene);
+  }
+
+  /**
+   * Finds an actor in the world by name (exact or substring), or creates a
+   * fallback NPC actor via `modifyDocument('Actor', 'create')` when
+   * `createIfMissing !== false`.
+   */
+  async ensureActor(params: {
+    name: string;
+    type?: string;
+    size?: string;
+    hp?: number;
+    ac?: number;
+    cr?: number;
+    img?: string;
+    width?: number;
+    height?: number;
+    disposition?: number;
+    createIfMissing?: boolean;
+  }): Promise<WorldActor> {
+    if (!this.worldData) {
+      throw new Error('Not connected — no world data available');
+    }
+    const target = params.name.trim().toLowerCase();
+    const existing =
+      this.worldData.actors.find((a) => a.name.toLowerCase() === target) ??
+      this.worldData.actors.find((a) => a.name.toLowerCase().includes(target));
+    if (existing) {
+      return existing;
+    }
+    if (params.createIfMissing === false) {
+      throw new Error(`Actor not found: ${params.name}`);
+    }
+    this.assertWriteable();
+    const sizeKey = (params.size ?? 'medium').toLowerCase();
+    const sizeDims: Record<string, [number, number, string]> = {
+      tiny: [0.5, 0.5, 'tiny'],
+      sm: [1, 1, 'sm'],
+      small: [1, 1, 'sm'],
+      med: [1, 1, 'med'],
+      medium: [1, 1, 'med'],
+      lg: [2, 2, 'lg'],
+      large: [2, 2, 'lg'],
+      huge: [3, 3, 'huge'],
+      grg: [4, 4, 'grg'],
+      gargantuan: [4, 4, 'grg'],
+    };
+    const [w, h, dndSize] = sizeDims[sizeKey] ?? [1, 1, 'med'];
+    const hp = Number(params.hp ?? 15);
+    const ac = Number(params.ac ?? 13);
+    const img = params.img ?? 'icons/svg/mystery-man.svg';
+
+    const newActorData: Record<string, unknown> = {
+      name: params.name.trim(),
+      type: params.type ?? 'npc',
+      img,
+      system: {
+        traits: { size: dndSize },
+        attributes: {
+          hp: { value: hp, max: hp },
+          ac: { flat: ac, calc: 'flat' },
+        },
+        details: {
+          cr: params.cr ?? 1,
+        },
+      },
+      prototypeToken: {
+        name: params.name.trim(),
+        width: Number(params.width ?? w),
+        height: Number(params.height ?? h),
+        disposition: Number(params.disposition ?? -1),
+        texture: { src: img },
+      },
+    };
+    const created = await this.modifyDocument('Actor', 'create', {
+      data: [newActorData],
+    });
+    return created[0] as WorldActor;
+  }
+
+  /**
+   * Batch-places one or more tokens onto a scene using 0-indexed grid
+   * coordinates (`gridCol`, `gridRow`) or pixel coordinates (`x`, `y`).
+   */
+  async placeTokens(
+    sceneIdOrName: string | undefined,
+    tokens: Array<{
+      name?: string;
+      actorName?: string;
+      actorId?: string;
+      gridCol?: number;
+      gridRow?: number;
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      count?: number;
+      hidden?: boolean;
+      disposition?: number;
+      elevation?: number;
+      rotation?: number;
+    }>,
+  ): Promise<{ sceneId: string; sceneName: string; createdCount: number; tokens: unknown[] }> {
+    this.assertWriteable();
+    const scene = this.resolveWorldScene(sceneIdOrName);
+    const gridSize =
+      typeof scene.grid?.size === 'number' && scene.grid.size > 0 ? scene.grid.size : 100;
+    const sRec = scene as unknown as Record<string, unknown>;
+    const levels = sRec.levels;
+    const firstLevelId =
+      Array.isArray(levels) && isRecord(levels[0]) && typeof levels[0]._id === 'string'
+        ? levels[0]._id
+        : 'defaultLevel0000';
+    const initialLevel = typeof sRec.initialLevel === 'string' ? sRec.initialLevel : firstLevelId;
+
+    const payloads: Record<string, unknown>[] = [];
+    for (const spec of tokens) {
+      let actor: WorldActor | undefined;
+      if (spec.actorId) {
+        actor = this.worldData?.actors.find((a) => a._id === spec.actorId);
+      }
+      const lookupName = spec.actorName ?? spec.name;
+      if (!actor && lookupName) {
+        actor = await this.ensureActor({ name: lookupName });
+      }
+      const proto = isRecord(actor?.prototypeToken) ? actor.prototypeToken : {};
+      const protoTexture = isRecord(proto.texture) ? proto.texture : {};
+      const width = Number(spec.width ?? proto.width ?? 1);
+      const height = Number(spec.height ?? proto.height ?? 1);
+
+      let x: number;
+      let y: number;
+      if (typeof spec.x === 'number' && typeof spec.y === 'number') {
+        x = Math.round(spec.x);
+        y = Math.round(spec.y);
+      } else if (typeof spec.gridCol === 'number' && typeof spec.gridRow === 'number') {
+        x = Math.round(spec.gridCol * gridSize);
+        y = Math.round(spec.gridRow * gridSize);
+      } else {
+        throw new Error(
+          `Token '${spec.name ?? spec.actorName ?? 'unknown'}' must specify (gridCol, gridRow) or (x, y)`,
+        );
+      }
+
+      const imgSrc =
+        (typeof protoTexture.src === 'string' ? protoTexture.src : undefined) ??
+        actor?.img ??
+        'icons/svg/mystery-man.svg';
+
+      const baseToken: Record<string, unknown> = {
+        name:
+          spec.name ??
+          (typeof proto.name === 'string' ? proto.name : undefined) ??
+          actor?.name ??
+          'Token',
+        actorId: actor?._id ?? spec.actorId ?? null,
+        actorLink: Boolean(proto.actorLink ?? false),
+        x,
+        y,
+        width,
+        height,
+        depth: Math.min(width, height),
+        level: initialLevel,
+        elevation: Number(spec.elevation ?? 0),
+        rotation: Number(spec.rotation ?? 0),
+        hidden: Boolean(spec.hidden ?? false),
+        disposition: Number(spec.disposition ?? proto.disposition ?? -1),
+        texture: {
+          ...protoTexture,
+          src: imgSrc,
+        },
+      };
+
+      const count = Math.max(1, Number(spec.count ?? 1));
+      if (count === 1) {
+        payloads.push(baseToken);
+      } else {
+        for (let i = 0; i < count; i++) {
+          const offsetCol = i % 3;
+          const offsetRow = Math.floor(i / 3);
+          payloads.push({
+            ...baseToken,
+            name: `${String(baseToken.name)} ${i + 1}`,
+            x: x + offsetCol * width * gridSize,
+            y: y + offsetRow * height * gridSize,
+          });
+        }
+      }
+    }
+
+    const created = await this.modifyDocument('Token', 'create', {
+      data: payloads,
+      parentUuid: `Scene.${scene._id}`,
+    });
+    return {
+      sceneId: scene._id,
+      sceneName: scene.name,
+      createdCount: created.length,
+      tokens: created,
+    };
+  }
+
+  /**
+   * Batch-updates existing tokens on a scene by ID (`gridCol`/`gridRow` or `x`/`y`),
+   * passing `animate: false` so Foundry v14 snaps the live PIXI sprite immediately.
+   */
+  async updateTokens(
+    sceneIdOrName: string | undefined,
+    updates: Array<{
+      id: string;
+      name?: string;
+      gridCol?: number;
+      gridRow?: number;
+      x?: number;
+      y?: number;
+      hidden?: boolean;
+      elevation?: number;
+      rotation?: number;
+      disposition?: number;
+    }>,
+  ): Promise<{ sceneId: string; updatedCount: number; tokens: unknown[] }> {
+    this.assertWriteable();
+    const scene = this.resolveWorldScene(sceneIdOrName);
+    const gridSize =
+      typeof scene.grid?.size === 'number' && scene.grid.size > 0 ? scene.grid.size : 100;
+
+    const formatted = updates.map((u) => {
+      const out: Record<string, unknown> = { ...u, _id: u.id };
+      delete out.id;
+      if (typeof u.gridCol === 'number') {
+        out.x = Math.round(u.gridCol * gridSize);
+        delete out.gridCol;
+      }
+      if (typeof u.gridRow === 'number') {
+        out.y = Math.round(u.gridRow * gridSize);
+        delete out.gridRow;
+      }
+      return out;
+    });
+
+    const updated = await this.modifyDocument('Token', 'update', {
+      updates: formatted,
+      parentUuid: `Scene.${scene._id}`,
+      animate: false,
+      diff: true,
+      recursive: true,
+    });
+    return {
+      sceneId: scene._id,
+      updatedCount: updated.length,
+      tokens: updated,
+    };
+  }
+
+  /**
+   * Deletes specific tokens by ID (or all tokens when `deleteAll: true`) from a scene.
+   */
+  async deleteTokens(
+    sceneIdOrName: string | undefined,
+    ids: string[] = [],
+    deleteAll = false,
+  ): Promise<{ sceneId: string; deletedCount: number; ids: string[] }> {
+    this.assertWriteable();
+    const scene = this.resolveWorldScene(sceneIdOrName);
+    const targetIds = deleteAll
+      ? (scene.tokens ?? [])
+          .map((t) => (typeof t._id === 'string' ? t._id : ''))
+          .filter((id) => id.length > 0)
+      : ids;
+    if (targetIds.length === 0) {
+      return { sceneId: scene._id, deletedCount: 0, ids: [] };
+    }
+    await this.modifyDocument('Token', 'delete', {
+      ids: targetIds,
+      parentUuid: `Scene.${scene._id}`,
+    });
+    return {
+      sceneId: scene._id,
+      deletedCount: targetIds.length,
+      ids: targetIds,
+    };
+  }
+
+  /**
    * Creates a status-effect `ActiveEffect` on a token's actor (FR-019).
    *
    * `ActiveEffect` is an embedded document of `Actor`, so the create is sent with
@@ -1793,7 +2141,11 @@ export class FoundryClient {
   // ==========================================================================
 
   async getCurrentScene(sceneId?: string): Promise<FoundryScene> {
-    if (sceneId !== undefined && !FOUNDRY_ID_PATTERN.test(sceneId)) {
+    if (
+      sceneId !== undefined &&
+      this.preferred('scenes') === 'rest' &&
+      !FOUNDRY_ID_PATTERN.test(sceneId)
+    ) {
       throw new Error(`Invalid sceneId format: ${sceneId}`);
     }
     if (this.preferred('scenes') === 'rest') {
@@ -1810,8 +2162,15 @@ export class FoundryClient {
     }
 
     let scene: WorldScene | undefined;
-    if (sceneId) {
-      scene = this.worldData.scenes.find((s) => s._id === sceneId);
+    if (sceneId && sceneId !== 'current' && sceneId !== 'active') {
+      if (FOUNDRY_ID_PATTERN.test(sceneId)) {
+        scene = this.worldData.scenes.find((s) => s._id === sceneId);
+      } else {
+        const q = sceneId.toLowerCase();
+        scene =
+          this.worldData.scenes.find((s) => s.name.toLowerCase() === q) ??
+          this.worldData.scenes.find((s) => s.name.toLowerCase().includes(q));
+      }
     } else {
       scene = this.worldData.scenes.find((s) => s.active);
     }
@@ -2363,7 +2722,151 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
   return actor;
 }
 
+function computeRoomAreas(
+  s: WorldScene,
+  notes: FoundrySceneNote[],
+  gridSize: number,
+): FoundryRoomArea[] {
+  const width = s.width || 4000;
+  const height = s.height || 3000;
+  const cols = Math.ceil(width / gridSize);
+  const rows = Math.ceil(height / gridSize);
+  const rawWalls = Array.isArray(s.walls) ? s.walls : [];
+
+  const blockingWalls: Array<[number, number, number, number]> = [];
+  for (const w of rawWalls) {
+    const c = w.c;
+    const move = typeof w.move === 'number' ? w.move : 20;
+    if (move === 0 || !Array.isArray(c) || c.length < 4) {
+      continue;
+    }
+    blockingWalls.push([Number(c[0]), Number(c[1]), Number(c[2]), Number(c[3])]);
+  }
+
+  const ccw = (ax: number, ay: number, bx: number, by: number, cx: number, cy: number): boolean =>
+    (cy - ay) * (bx - ax) > (by - ay) * (cx - ax);
+  const segmentsIntersect = (
+    ax: number,
+    ay: number,
+    bx: number,
+    by: number,
+    cx: number,
+    cy: number,
+    dx: number,
+    dy: number,
+  ): boolean =>
+    ccw(ax, ay, cx, cy, dx, dy) !== ccw(bx, by, cx, cy, dx, dy) &&
+    ccw(ax, ay, bx, by, cx, cy) !== ccw(ax, ay, bx, by, dx, dy);
+
+  const pointToSegDist = (
+    px: number,
+    py: number,
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+  ): number => {
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq === 0) {
+      return Math.hypot(px - x1, py - y1);
+    }
+    const t = Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / lenSq));
+    return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+  };
+
+  const cellClear = (c: number, r: number): boolean => {
+    if (c < 0 || c >= cols || r < 0 || r >= rows) {
+      return false;
+    }
+    const cx = (c + 0.5) * gridSize;
+    const cy = (r + 0.5) * gridSize;
+    const minMargin = gridSize * 0.28;
+    for (const [x1, y1, x2, y2] of blockingWalls) {
+      if (pointToSegDist(cx, cy, x1, y1, x2, y2) < minMargin) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const canStep = (c1: number, r1: number, c2: number, r2: number): boolean => {
+    if (c2 < 0 || c2 >= cols || r2 < 0 || r2 >= rows) {
+      return false;
+    }
+    const x1 = (c1 + 0.5) * gridSize;
+    const y1 = (r1 + 0.5) * gridSize;
+    const x2 = (c2 + 0.5) * gridSize;
+    const y2 = (r2 + 0.5) * gridSize;
+    for (const [wx1, wy1, wx2, wy2] of blockingWalls) {
+      if (segmentsIntersect(x1, y1, x2, y2, wx1, wy1, wx2, wy2)) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const areas: FoundryRoomArea[] = [];
+  for (const note of notes) {
+    const pinCol = Math.floor(note.x / gridSize);
+    const pinRow = Math.floor(note.y / gridSize);
+    const visited = new Set<string>([`${pinCol},${pinRow}`]);
+    const queue: Array<[number, number]> = [[pinCol, pinRow]];
+    const clearCells: Array<[number, number]> = [];
+
+    while (queue.length > 0 && visited.size < 120) {
+      const current = queue.shift();
+      if (!current) {
+        break;
+      }
+      const [c, r] = current;
+      if (cellClear(c, r)) {
+        clearCells.push([c, r]);
+      }
+      for (const [dc, dr] of [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+      ] as const) {
+        const nc = c + dc;
+        const nr = r + dr;
+        const key = `${nc},${nr}`;
+        if (!visited.has(key) && canStep(c, r, nc, nr)) {
+          visited.add(key);
+          queue.push([nc, nr]);
+        }
+      }
+    }
+
+    clearCells.sort(
+      (a, b) =>
+        Math.hypot(a[0] + 0.5 - note.x / gridSize, a[1] + 0.5 - note.y / gridSize) -
+        Math.hypot(b[0] + 0.5 - note.x / gridSize, b[1] + 0.5 - note.y / gridSize),
+    );
+
+    const colsList = clearCells.map((p) => p[0]);
+    const rowsList = clearCells.map((p) => p[1]);
+    areas.push({
+      label: note.text,
+      pinCol: note.gridCol,
+      pinRow: note.gridRow,
+      colRange: colsList.length ? [Math.min(...colsList), Math.max(...colsList)] : [pinCol, pinCol],
+      rowRange: rowsList.length ? [Math.min(...rowsList), Math.max(...rowsList)] : [pinRow, pinRow],
+      recommendedCells: clearCells.slice(0, 20).map(([c, r]) => `${c},${r}`),
+    });
+  }
+  return areas;
+}
+
 function worldSceneToFoundry(s: WorldScene): FoundryScene {
+  const sRec = s as unknown as Record<string, unknown>;
+  const shiftX = typeof sRec.shiftX === 'number' ? sRec.shiftX : 0;
+  const shiftY = typeof sRec.shiftY === 'number' ? sRec.shiftY : 0;
+  const gridRec = isRecord(s.grid) ? s.grid : {};
+  const gridSize = typeof gridRec.size === 'number' && gridRec.size > 0 ? gridRec.size : 100;
+
   const scene: FoundryScene = {
     _id: s._id,
     name: s.name,
@@ -2372,14 +2875,88 @@ function worldSceneToFoundry(s: WorldScene): FoundryScene {
     width: s.width,
     height: s.height,
     padding: s.padding,
-    shiftX: 0,
-    shiftY: 0,
+    shiftX,
+    shiftY,
     globalLight: s.globalLight,
     darkness: s.darkness,
+    grid: {
+      type: typeof gridRec.type === 'number' ? gridRec.type : 1,
+      size: gridSize,
+      color: typeof gridRec.color === 'string' ? gridRec.color : '#000000',
+      alpha: typeof gridRec.alpha === 'number' ? gridRec.alpha : 0.2,
+      distance: typeof gridRec.distance === 'number' ? gridRec.distance : 5,
+      units: typeof gridRec.units === 'string' ? gridRec.units : 'ft',
+    },
   };
-  if (s.img) {
-    scene.img = s.img;
+
+  let bgSrc = s.img;
+  if (!bgSrc && isRecord(s.background) && typeof s.background.src === 'string') {
+    bgSrc = s.background.src;
   }
+  if (!bgSrc && Array.isArray(sRec.levels) && isRecord(sRec.levels[0])) {
+    const lvlBg = sRec.levels[0].background;
+    if (isRecord(lvlBg) && typeof lvlBg.src === 'string') {
+      bgSrc = lvlBg.src;
+    }
+  }
+  if (bgSrc) {
+    scene.img = bgSrc;
+    scene.background = bgSrc;
+  }
+
+  if (Array.isArray(s.tokens)) {
+    scene.tokens = s.tokens.map((t): FoundryToken => {
+      const tex = isRecord(t.texture) ? t.texture : {};
+      const token: FoundryToken = {
+        _id: typeof t._id === 'string' ? t._id : '',
+        name: typeof t.name === 'string' ? t.name : 'Token',
+        img:
+          (typeof tex.src === 'string' ? tex.src : undefined) ??
+          (typeof t.img === 'string' ? t.img : ''),
+        x: typeof t.x === 'number' ? t.x : 0,
+        y: typeof t.y === 'number' ? t.y : 0,
+        width: typeof t.width === 'number' ? t.width : 1,
+        height: typeof t.height === 'number' ? t.height : 1,
+        scale: typeof tex.scaleX === 'number' ? tex.scaleX : 1,
+        rotation: typeof t.rotation === 'number' ? t.rotation : 0,
+        actorLink: Boolean(t.actorLink),
+        disposition: typeof t.disposition === 'number' ? t.disposition : -1,
+        hidden: Boolean(t.hidden),
+        vision: false,
+        dimSight: 0,
+        brightSight: 0,
+      };
+      if (typeof t.actorId === 'string') {
+        token.actorId = t.actorId;
+      }
+      return token;
+    });
+  }
+
+  if (Array.isArray(s.notes)) {
+    const mapNotes: FoundrySceneNote[] = s.notes.map((n) => {
+      const nx = typeof n.x === 'number' ? n.x : 0;
+      const ny = typeof n.y === 'number' ? n.y : 0;
+      const note: FoundrySceneNote = {
+        _id: typeof n._id === 'string' ? n._id : '',
+        text: typeof n.text === 'string' ? n.text : '',
+        x: nx,
+        y: ny,
+        gridCol: Math.round((nx / gridSize) * 100) / 100,
+        gridRow: Math.round((ny / gridSize) * 100) / 100,
+      };
+      if (typeof n.entryId === 'string') {
+        note.entryId = n.entryId;
+      }
+      if (typeof n.pageId === 'string') {
+        note.pageId = n.pageId;
+      }
+      return note;
+    });
+    scene.mapNotes = mapNotes;
+    scene.roomAreas = computeRoomAreas(s, mapNotes, gridSize);
+  }
+
   const desc = (s.flags as Record<string, unknown>)?.description;
   if (typeof desc === 'string') {
     scene.description = desc;

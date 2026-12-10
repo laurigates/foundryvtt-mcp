@@ -336,17 +336,52 @@ export const itemMutationTools = [
  */
 export const sceneTools = [
   {
+    name: 'list_scenes',
+    description:
+      'List or search scenes (maps/battlemaps) in the FoundryVTT world with ID, name, active status, pixel dimensions, grid square size, and token/note counts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Optional substring filter on scene name',
+        },
+        limit: {
+          type: 'number',
+          description: 'Maximum number of scenes to return (default: 50)',
+          default: 50,
+          minimum: 1,
+          maximum: 100,
+        },
+      },
+    },
+  },
+  {
     name: 'get_scene_info',
     description:
-      "Get details of the active scene, or of a specific scene by id: name, scene id, active/navigation flags, pixel dimensions, padding and lighting (global light, darkness); no description text is returned unless a module has set a description flag on the scene (the description line otherwise reads 'No description available.'). Use when: you need the sceneId or the scene's pixel extents. Do not use when: looking a scene up by name (use search_world), or you need grid size or token coordinates - this tool returns neither.",
+      'Get details of the active scene, or of a specific scene by id or name: name, scene id, active/navigation flags, pixel dimensions, grid size, background image path, placed tokens with pixel and grid coordinates, and wall-bounded room areas (`roomAreas`) flood-filled from scene map pins.',
     inputSchema: {
       type: 'object',
       properties: {
         sceneId: {
           type: 'string',
-          description: 'Optional scene ID. If not provided, returns current scene',
+          description: 'Optional scene ID or scene name. If not provided, returns current scene',
         },
       },
+    },
+  },
+  {
+    name: 'activate_scene',
+    description: `Set a scene as the active scene in FoundryVTT by ID or name. ${WRITE_GATE}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sceneId: {
+          type: 'string',
+          description: 'Scene ID or scene name to activate',
+        },
+      },
+      required: ['sceneId'],
     },
   },
 ];
@@ -674,6 +709,201 @@ export const tokenMutationTools = [
         },
       },
       required: ['tokenId', 'statusId'],
+    },
+  },
+  {
+    name: 'ensure_actor',
+    description: `Find an actor in the world by name, or create a sized fallback NPC actor if absent. ${WRITE_GATE}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: {
+          type: 'string',
+          description: 'Creature or NPC name (e.g. "Goblin", "Bugbear")',
+        },
+        type: {
+          type: 'string',
+          description: 'Actor type (default: "npc")',
+          default: 'npc',
+        },
+        size: {
+          type: 'string',
+          description:
+            'Creature size if creating fallback: tiny, small, medium, large, huge, gargantuan',
+          default: 'medium',
+        },
+        hp: {
+          type: 'number',
+          description: 'Hit points if creating a new actor',
+        },
+        ac: {
+          type: 'number',
+          description: 'Armor class if creating a new actor',
+        },
+        cr: {
+          type: 'number',
+          description: 'Challenge Rating if creating a new actor',
+        },
+        img: {
+          type: 'string',
+          description: 'Optional token/actor image path inside Foundry data',
+        },
+        createIfMissing: {
+          type: 'boolean',
+          description: 'Create a fallback NPC actor if not found in world (default: true)',
+          default: true,
+        },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'place_tokens',
+    description: `Place one or more creature/NPC tokens onto a scene using 0-indexed grid coordinates (gridCol, gridRow) or pixel coordinates (x, y). Automatically resolves or creates the actor by actorName if actorId is omitted. ${WRITE_GATE}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sceneId: {
+          type: 'string',
+          description: 'Scene ID, scene name, or "current" (defaults to "current")',
+          default: 'current',
+        },
+        tokens: {
+          type: 'array',
+          description: 'List of tokens to place on the scene',
+          items: {
+            type: 'object',
+            properties: {
+              name: {
+                type: 'string',
+                description: 'Display name for the token (e.g. "Goblin 1", "Klarg")',
+              },
+              actorName: {
+                type: 'string',
+                description:
+                  'Canonical monster/actor name to resolve (e.g. "Goblin", "Bugbear"). Defaults to name.',
+              },
+              actorId: {
+                type: 'string',
+                description: 'Optional explicit Foundry Actor ID',
+              },
+              gridCol: {
+                type: 'number',
+                description: '0-indexed grid column (X square from left edge of scene)',
+              },
+              gridRow: {
+                type: 'number',
+                description: '0-indexed grid row (Y square from top edge of scene)',
+              },
+              x: {
+                type: 'number',
+                description:
+                  'Optional top-left pixel X coordinate (used if gridCol is not provided)',
+              },
+              y: {
+                type: 'number',
+                description:
+                  'Optional top-left pixel Y coordinate (used if gridRow is not provided)',
+              },
+              width: {
+                type: 'number',
+                description:
+                  'Token width in grid squares (default: from actor prototype token or 1)',
+              },
+              height: {
+                type: 'number',
+                description:
+                  'Token height in grid squares (default: from actor prototype token or 1)',
+              },
+              count: {
+                type: 'number',
+                description: 'Number of copies to place starting at this square (default: 1)',
+                default: 1,
+              },
+              hidden: {
+                type: 'boolean',
+                description: 'Whether the token starts hidden from players (default: false)',
+                default: false,
+              },
+              disposition: {
+                type: 'number',
+                description: 'Token disposition: -1 = Hostile (default), 0 = Neutral, 1 = Friendly',
+                default: -1,
+              },
+              elevation: {
+                type: 'number',
+                description: 'Token elevation in feet (default: 0)',
+                default: 0,
+              },
+              rotation: {
+                type: 'number',
+                description: 'Token rotation in degrees (default: 0)',
+                default: 0,
+              },
+            },
+          },
+        },
+      },
+      required: ['tokens'],
+    },
+  },
+  {
+    name: 'update_tokens',
+    description: `Batch-move or update existing tokens on a scene by token ID using grid coordinates (gridCol, gridRow) or pixel coordinates (x, y). ${WRITE_GATE}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sceneId: {
+          type: 'string',
+          description: 'Scene ID, scene name, or "current"',
+          default: 'current',
+        },
+        updates: {
+          type: 'array',
+          description: 'List of token updates (each requires id)',
+          items: {
+            type: 'object',
+            properties: {
+              id: { type: 'string', description: 'Token ID to update' },
+              name: { type: 'string' },
+              gridCol: { type: 'number', description: 'New 0-indexed grid column' },
+              gridRow: { type: 'number', description: 'New 0-indexed grid row' },
+              x: { type: 'number' },
+              y: { type: 'number' },
+              hidden: { type: 'boolean' },
+              elevation: { type: 'number' },
+              rotation: { type: 'number' },
+              disposition: { type: 'number' },
+            },
+            required: ['id'],
+          },
+        },
+      },
+      required: ['updates'],
+    },
+  },
+  {
+    name: 'delete_tokens',
+    description: `Delete specific tokens by ID (or clear all tokens when deleteAll=true) from a scene. ${WRITE_GATE} ${CONFIRM_FIRST}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        sceneId: {
+          type: 'string',
+          description: 'Scene ID, scene name, or "current"',
+          default: 'current',
+        },
+        ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'List of token IDs to delete',
+        },
+        deleteAll: {
+          type: 'boolean',
+          description: 'If true, removes all tokens from the scene',
+          default: false,
+        },
+      },
     },
   },
 ];

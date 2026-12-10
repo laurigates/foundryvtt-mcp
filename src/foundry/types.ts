@@ -210,6 +210,30 @@ export interface FoundryScene {
   lights?: FoundryLight[];
   sounds?: FoundrySound[];
   drawings?: FoundryDrawing[];
+  /** Map pins / journal notes placed on the scene, with pixel and grid coordinates */
+  mapNotes?: FoundrySceneNote[];
+  /** Wall-bounded room areas computed via flood-fill from each map note */
+  roomAreas?: FoundryRoomArea[];
+}
+
+export interface FoundrySceneNote {
+  _id: string;
+  text: string;
+  entryId?: string;
+  pageId?: string;
+  x: number;
+  y: number;
+  gridCol: number;
+  gridRow: number;
+}
+
+export interface FoundryRoomArea {
+  label: string;
+  pinCol: number;
+  pinRow: number;
+  colRange: [number, number];
+  rowRange: [number, number];
+  recommendedCells: string[];
 }
 
 /**

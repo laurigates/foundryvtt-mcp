@@ -43,8 +43,15 @@ import { handleSearchItems } from './handlers/items.js';
 import { handleCreateJournalEntry } from './handlers/journal-mutations.js';
 import { handleGetJournal, handleSearchJournals } from './handlers/journals.js';
 import { handleReadResource } from './handlers/resources.js';
-import { handleGetSceneInfo } from './handlers/scenes.js';
-import { handleApplyStatusEffect, handleMoveToken } from './handlers/token-mutations.js';
+import { handleActivateScene, handleGetSceneInfo, handleListScenes } from './handlers/scenes.js';
+import {
+  handleApplyStatusEffect,
+  handleDeleteTokens,
+  handleEnsureActor,
+  handleMoveToken,
+  handlePlaceTokens,
+  handleUpdateTokens,
+} from './handlers/token-mutations.js';
 import { handleGetUsers } from './handlers/users.js';
 import {
   handleGetWorldSummary,
@@ -179,8 +186,15 @@ export async function routeToolRequest(
       return handleDeleteActorItem(args as { actorId: string; itemId: string }, foundryClient);
 
     // Scene tools
+    case 'list_scenes':
+      return handleListScenes(args as { query?: string; limit?: number }, foundryClient);
     case 'get_scene_info':
       return handleGetSceneInfo(args, foundryClient);
+    case 'activate_scene':
+      if (!('sceneId' in args) || typeof args.sceneId !== 'string') {
+        throw new Error('Missing required parameter: sceneId');
+      }
+      return handleActivateScene(args as { sceneId: string }, foundryClient);
 
     // Combat tools
     case 'get_combat_state':
@@ -229,6 +243,32 @@ export async function routeToolRequest(
       }
       return handleApplyStatusEffect(
         args as { tokenId: string; statusId: string; active?: boolean; sceneId?: string },
+        foundryClient,
+      );
+    case 'ensure_actor':
+      if (!('name' in args) || typeof args.name !== 'string') {
+        throw new Error('Missing required parameter: name');
+      }
+      return handleEnsureActor(args as { name: string }, foundryClient);
+    case 'place_tokens':
+      if (!('tokens' in args) || !Array.isArray(args.tokens)) {
+        throw new Error('Missing required parameter: tokens');
+      }
+      return handlePlaceTokens(
+        args as { sceneId?: string; tokens: Array<Record<string, unknown>> },
+        foundryClient,
+      );
+    case 'update_tokens':
+      if (!('updates' in args) || !Array.isArray(args.updates)) {
+        throw new Error('Missing required parameter: updates');
+      }
+      return handleUpdateTokens(
+        args as { sceneId?: string; updates: Array<{ id: string }> },
+        foundryClient,
+      );
+    case 'delete_tokens':
+      return handleDeleteTokens(
+        args as { sceneId?: string; ids?: string[]; deleteAll?: boolean },
         foundryClient,
       );
 

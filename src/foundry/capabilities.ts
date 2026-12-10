@@ -92,6 +92,7 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
   search_world: ['world-snapshot'],
   get_world_summary: ['world-snapshot'],
   refresh_world_data: ['world-snapshot'],
+  list_scenes: ['world-snapshot'],
 
   search_compendium: ['compendium'],
   get_recent_logs: ['logs'],
@@ -109,6 +110,11 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
   set_initiative: ['writes'],
   move_token: ['writes'],
   apply_status_effect: ['writes'],
+  activate_scene: ['writes'],
+  ensure_actor: ['writes'],
+  place_tokens: ['writes'],
+  update_tokens: ['writes'],
+  delete_tokens: ['writes'],
 };
 
 const MODE_SOURCES: Readonly<Record<TransportMode, ReadonlySet<DataSource>>> = {

@@ -188,3 +188,162 @@ ${summary}`,
     ],
   };
 }
+
+/**
+ * Ensures an actor exists in the world by name (or creates a fallback NPC actor).
+ */
+export async function handleEnsureActor(
+  args: {
+    name: string;
+    type?: string;
+    size?: string;
+    hp?: number;
+    ac?: number;
+    cr?: number;
+    img?: string;
+    width?: number;
+    height?: number;
+    disposition?: number;
+    createIfMissing?: boolean;
+  },
+  foundryClient: FoundryClient,
+) {
+  if (!args.name || typeof args.name !== 'string') {
+    throw new McpError(ErrorCode.InvalidParams, 'name is required and must be a string');
+  }
+
+  return withToolError('ensure actor', async () => {
+    const actor = await foundryClient.ensureActor(args);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(
+            {
+              success: true,
+              actor: {
+                _id: actor._id,
+                name: actor.name,
+                type: actor.type,
+                img: actor.img,
+              },
+            },
+            null,
+            2,
+          ),
+        },
+      ],
+    };
+  });
+}
+
+/**
+ * Places one or more tokens onto a scene using grid coordinates (`gridCol`, `gridRow`) or pixel coordinates (`x`, `y`).
+ */
+export async function handlePlaceTokens(
+  args: {
+    sceneId?: string;
+    tokens: Array<{
+      name?: string;
+      actorName?: string;
+      actorId?: string;
+      gridCol?: number;
+      gridRow?: number;
+      x?: number;
+      y?: number;
+      width?: number;
+      height?: number;
+      count?: number;
+      hidden?: boolean;
+      disposition?: number;
+      elevation?: number;
+      rotation?: number;
+    }>;
+  },
+  foundryClient: FoundryClient,
+) {
+  if (!Array.isArray(args.tokens) || args.tokens.length === 0) {
+    throw new McpError(ErrorCode.InvalidParams, 'tokens is required and must be a non-empty array');
+  }
+
+  return withToolError('place tokens', async () => {
+    const result = await foundryClient.placeTokens(args.sceneId, args.tokens);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({ success: true, ...result }, null, 2),
+        },
+      ],
+    };
+  });
+}
+
+/**
+ * Batch-updates existing tokens on a scene by ID (`gridCol`/`gridRow` or `x`/`y`).
+ */
+export async function handleUpdateTokens(
+  args: {
+    sceneId?: string;
+    updates: Array<{
+      id: string;
+      name?: string;
+      gridCol?: number;
+      gridRow?: number;
+      x?: number;
+      y?: number;
+      hidden?: boolean;
+      elevation?: number;
+      rotation?: number;
+      disposition?: number;
+    }>;
+  },
+  foundryClient: FoundryClient,
+) {
+  if (!Array.isArray(args.updates) || args.updates.length === 0) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      'updates is required and must be a non-empty array',
+    );
+  }
+
+  return withToolError('update tokens', async () => {
+    const result = await foundryClient.updateTokens(args.sceneId, args.updates);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({ success: true, ...result }, null, 2),
+        },
+      ],
+    };
+  });
+}
+
+/**
+ * Deletes specific tokens by ID (or all tokens when `deleteAll: true`) from a scene.
+ */
+export async function handleDeleteTokens(
+  args: {
+    sceneId?: string;
+    ids?: string[];
+    deleteAll?: boolean;
+  },
+  foundryClient: FoundryClient,
+) {
+  return withToolError('delete tokens', async () => {
+    const result = await foundryClient.deleteTokens(
+      args.sceneId,
+      args.ids ?? [],
+      Boolean(args.deleteAll),
+    );
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({ success: true, ...result }, null, 2),
+        },
+      ],
+    };
+  });
+}

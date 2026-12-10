@@ -22,28 +22,29 @@ describe('MCP tool availability by transport', () => {
     const all = getAllTools().map((tool) => tool.name);
     const union = new Set([...names(socketWritable), ...names(restReadOnly)]);
 
-    expect(all).toHaveLength(33);
+    expect(all).toHaveLength(39);
     expect(new Set(all).size).toBe(all.length);
     expect(union).toEqual(new Set(all));
   });
 
   it('shows socket world reads and local helpers but hides writes when disabled', () => {
     const available = names(socketReadOnly);
-    expect(available).toHaveLength(18);
+    expect(available).toHaveLength(19);
     expect(available).toContain('search_world');
     expect(available).toContain('search_journals');
     expect(available).toContain('get_combat_state');
     expect(available).toContain('get_health_status');
     expect(available).toContain('roll_dice');
+    expect(available).toContain('list_scenes');
     expect(available).not.toContain('move_token');
     expect(available).not.toContain('end_combat');
     expect(available).not.toContain('search_compendium');
     expect(available).not.toContain('get_recent_logs');
   });
 
-  it('shows the 11 mutating tools only with Socket.IO write opt-in', () => {
+  it('shows the 16 mutating tools only with Socket.IO write opt-in', () => {
     const available = names(socketWritable);
-    expect(available).toHaveLength(29);
+    expect(available).toHaveLength(35);
     for (const toolName of [
       'update_actor_attributes',
       'create_actor_item',
@@ -56,6 +57,11 @@ describe('MCP tool availability by transport', () => {
       'set_initiative',
       'move_token',
       'apply_status_effect',
+      'activate_scene',
+      'ensure_actor',
+      'place_tokens',
+      'update_tokens',
+      'delete_tokens',
     ]) {
       expect(available).toContain(toolName);
       expect(names(socketReadOnly)).not.toContain(toolName);
@@ -171,7 +177,7 @@ describe('dual transport (Socket.IO primary, REST bridge augment)', () => {
     ]) {
       expect(available).toContain(toolName);
     }
-    expect(available).toHaveLength(22);
+    expect(available).toHaveLength(23);
   });
 
   it('still gates writes on FOUNDRY_WRITE_ENABLED', () => {
