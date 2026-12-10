@@ -185,7 +185,7 @@ export class FoundryClient extends EventEmitter {
     }
     
     this.config = {
-      timeout: 10000,
+      timeout: 120000,
       retryAttempts: 3,
       retryDelay: 1000,
       socketPath: '/socket.io',
@@ -204,10 +204,12 @@ export class FoundryClient extends EventEmitter {
 
     this.http = axios.create({
       baseURL: this.config.baseUrl,
-      timeout: this.config.timeout || 30000,
+      timeout: this.config.timeout || 120000,
       headers: {
         'Content-Type': 'application/json',
         'User-Agent': 'FoundryMCP/0.1.0',
+        'Origin': this.config.baseUrl.replace(/\/$/, ''),
+        'Sec-Fetch-Site': 'same-origin',
         'Accept-Encoding': 'gzip, deflate, br', // Enable compression
       },
       // HTTP connection pooling and performance optimizations
@@ -424,7 +426,7 @@ export class FoundryClient extends EventEmitter {
    * ```
    */
   async connect(): Promise<void> {
-    if (this.config.apiKey) {
+    if (this.config.useRestModule || this.config.apiKey) {
       // For local REST API module, test the connection
       try {
         await this.http.get('/api/status');
@@ -801,6 +803,83 @@ export class FoundryClient extends EventEmitter {
    */
   async getScene(sceneId: string): Promise<FoundryScene> {
     return this.getCurrentScene(sceneId);
+  }
+
+  /**
+   * Lists / searches scenes in the current FoundryVTT world
+   */
+  async listScenes(query?: string, limit = 50): Promise<{ scenes: Record<string, unknown>[]; total: number }> {
+    return this.executeWithRetry(async () => {
+      const response = await this.http.get('/api/scenes', {
+        params: { query, limit },
+      });
+      return response.data;
+    });
+  }
+
+  /**
+   * Activates a scene by ID or name
+   */
+  async activateScene(sceneId: string): Promise<Record<string, unknown>> {
+    return this.executeWithRetry(async () => {
+      const response = await this.http.post(`/api/scenes/${encodeURIComponent(sceneId)}/activate`, {});
+      return response.data;
+    });
+  }
+
+  /**
+   * Ensures an actor exists in the world (searching world actors, then compendiums, or creating a fallback NPC)
+   */
+  async ensureActor(params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.executeWithRetry(async () => {
+      const response = await this.http.post('/api/actors/ensure', params);
+      return response.data;
+    });
+  }
+
+  /**
+   * Places one or more tokens onto a scene using grid coordinates (gridCol, gridRow) or pixel coordinates (x, y)
+   */
+  async placeTokens(sceneId: string, tokens: Record<string, unknown>[]): Promise<Record<string, unknown>> {
+    return this.executeWithRetry(async () => {
+      const response = await this.http.post(
+        `/api/scenes/${encodeURIComponent(sceneId)}/tokens`,
+        { tokens }
+      );
+      return response.data;
+    });
+  }
+
+  /**
+   * Updates one or more tokens on a scene
+   */
+  async updateTokens(sceneId: string, updates: Record<string, unknown>[]): Promise<Record<string, unknown>> {
+    return this.executeWithRetry(async () => {
+      const response = await this.http.put(
+        `/api/scenes/${encodeURIComponent(sceneId)}/tokens`,
+        { updates }
+      );
+      return response.data;
+    });
+  }
+
+  /**
+   * Deletes specific tokens (or all tokens when deleteAll=true) from a scene
+   */
+  async deleteTokens(
+    sceneId: string,
+    ids: string[] = [],
+    deleteAll = false
+  ): Promise<Record<string, unknown>> {
+    return this.executeWithRetry(async () => {
+      const response = await this.http.delete(
+        `/api/scenes/${encodeURIComponent(sceneId)}/tokens`,
+        {
+          data: { ids, deleteAll },
+        }
+      );
+      return response.data;
+    });
   }
 
   /**

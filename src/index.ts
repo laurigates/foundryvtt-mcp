@@ -32,8 +32,8 @@ import { logger } from './utils/logger.js';
 import { config } from './config/index.js';
 import { getAllTools, getAllResources, routeToolRequest, routeResourceRequest } from './tools/index.js';
 
-// Load environment variables
-dotenv.config();
+// Load environment variables silently (stdout is reserved for MCP JSON-RPC)
+dotenv.config({ quiet: true } as Record<string, unknown>);
 
 /**
  * Main FoundryVTT MCP Server class that handles all communication
@@ -66,6 +66,7 @@ class FoundryMCPServer {
     // Initialize FoundryVTT client with configuration
     this.foundryClient = new FoundryClient({
       baseUrl: config.foundry.url,
+      useRestModule: true,
       apiKey: config.foundry.apiKey || '',
       username: config.foundry.username || '',
       password: config.foundry.password || '',
@@ -160,14 +161,15 @@ class FoundryMCPServer {
    */
   async start(): Promise<void> {
     try {
-      // Connect to FoundryVTT
-      await this.foundryClient.connect();
-      logger.info('Connected to FoundryVTT successfully');
-
-      // Start the MCP server
+      // Start the MCP server on stdio first so tool discovery works even if Foundry is still booting
       const transport = new StdioServerTransport();
       await this.server.connect(transport);
       logger.info('FoundryVTT MCP Server started successfully');
+
+      // Best-effort initial connection check
+      this.foundryClient.connect().catch((err) => {
+        logger.warn('Initial FoundryVTT connection check deferred:', err);
+      });
     } catch (error) {
       logger.error('Failed to start server:', error);
       throw error;

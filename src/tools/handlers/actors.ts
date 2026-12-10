@@ -102,3 +102,29 @@ ${abilities}
     );
   }
 }
+
+/**
+ * Handles ensure_actor requests (find in world, import from compendium, or create fallback NPC)
+ */
+export async function handleEnsureActor(
+  args: Record<string, unknown>,
+  foundryClient: FoundryClient
+) {
+  try {
+    const result = await foundryClient.ensureActor(args);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify(result, null, 2),
+        },
+      ],
+    };
+  } catch (error) {
+    logger.error('Failed to ensure actor:', error);
+    throw new McpError(
+      ErrorCode.InternalError,
+      `Failed to ensure actor: ${error instanceof Error ? error.message : 'Unknown error'}`
+    );
+  }
+}

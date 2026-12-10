@@ -92,7 +92,7 @@ Required:
   - Local: `http://localhost:30000`
   - Reverse Proxy: `https://dnd.lakuz.com`
   - Network IP: `http://192.168.1.100:30000`
-- `FOUNDRY_API_KEY` OR `FOUNDRY_USERNAME`/`FOUNDRY_PASSWORD`
+- `FOUNDRY_API_KEY` (Optional — not required for local `foundry-mcp-backend` unless explicitly set in `.env`) OR `FOUNDRY_USERNAME`/`FOUNDRY_PASSWORD`
 
 Optional:
 - `USE_REST_MODULE=true` - Enable REST API module features

@@ -96,7 +96,7 @@ class Logger {
    */
   debug(message: string, meta?: unknown): void {
     if (this.shouldLog('debug')) {
-      console.debug(this.formatMessage('debug', message, meta));
+      console.error(this.formatMessage('debug', message, meta));
     }
   }
 
@@ -115,7 +115,7 @@ class Logger {
    */
   info(message: string, meta?: unknown): void {
     if (this.shouldLog('info')) {
-      console.info(this.formatMessage('info', message, meta));
+      console.error(this.formatMessage('info', message, meta));
     }
   }
 

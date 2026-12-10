@@ -14,9 +14,16 @@ import { toolRegistry } from './registry.js';
 import { ToolContext } from './base.js';
 
 // Import legacy handlers for tools not yet converted
-import { handleSearchActors, handleGetActorDetails } from './handlers/actors.js';
+import { handleSearchActors, handleGetActorDetails, handleEnsureActor } from './handlers/actors.js';
 import { handleSearchItems } from './handlers/items.js';
-import { handleGetSceneInfo } from './handlers/scenes.js';
+import {
+  handleListScenes,
+  handleGetSceneInfo,
+  handleActivateScene,
+  handlePlaceTokens,
+  handleUpdateTokens,
+  handleDeleteTokens,
+} from './handlers/scenes.js';
 import { handleGenerateNPC, handleGenerateLoot, handleLookupRule } from './handlers/generation.js';
 import { 
   handleGetRecentLogs, 
@@ -84,14 +91,38 @@ async function routeLegacyTool(
         throw new Error('Missing required parameter: actorId');
       }
       return handleGetActorDetails(args as { actorId: string }, foundryClient);
+    case 'ensure_actor':
+      return handleEnsureActor(args, foundryClient);
 
     // Item tools
     case 'search_items':
       return handleSearchItems(args, foundryClient);
 
     // Scene tools
+    case 'list_scenes':
+      return handleListScenes(args as { query?: string; limit?: number }, foundryClient);
     case 'get_scene_info':
-      return handleGetSceneInfo(args, foundryClient);
+      return handleGetSceneInfo(args as { sceneId?: string }, foundryClient);
+    case 'activate_scene':
+      if (!('sceneId' in args) || typeof args.sceneId !== 'string') {
+        throw new Error('Missing required parameter: sceneId');
+      }
+      return handleActivateScene(args as { sceneId: string }, foundryClient);
+    case 'place_tokens':
+      return handlePlaceTokens(
+        args as { sceneId?: string; tokens: Record<string, unknown>[] },
+        foundryClient
+      );
+    case 'update_tokens':
+      return handleUpdateTokens(
+        args as { sceneId?: string; updates: Record<string, unknown>[] },
+        foundryClient
+      );
+    case 'delete_tokens':
+      return handleDeleteTokens(
+        args as { sceneId?: string; ids?: string[]; deleteAll?: boolean },
+        foundryClient
+      );
 
     // Generation tools
     case 'generate_npc':
