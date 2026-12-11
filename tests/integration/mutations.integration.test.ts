@@ -8,12 +8,12 @@
  *     `system.currency.gp` (dnd5e), and
  *   - the connected user to hold GM/owner permission (writes are GM-gated).
  *
- * When no mutable actor is present — e.g. the fresh, world-less CI instance
- * (issue #183) or a non-dnd5e system — the suite skips rather than failing,
- * matching the live-world precondition shared by the other integration specs.
+ * A launched, authenticated test world is required. Individual cases skip
+ * when that world has no actor with the reversible data they need.
  *
- * Every mutation is reverted: the created item is deleted and the poked
- * attribute is restored to its original value, leaving world state unchanged.
+ * Cleanup runs in finally and is verified by read-back. Missing create
+ * acknowledgement IDs or failed cleanup fail the test; they cannot establish
+ * that the world was restored. Uncertain writes are not automatically retried.
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -29,22 +29,20 @@ interface MutableTarget {
 describe('Actor write operations', () => {
   let client: FoundryClient;
   let target: MutableTarget | null = null;
-  let createdItemId: string | undefined;
 
   beforeAll(async () => {
-    // Writes are opt-in (FOUNDRY_WRITE_ENABLED) and require the Socket.IO
-    // transport; the shared helper connects with username/password.
+    // This suite explicitly enables native writes against the configured test world.
     client = await createConnectedClient({ writeEnabled: true });
 
     // Find an actor with a numeric system.currency.gp to safely poke. This
-    // doubles as the skip gate: a world-less instance yields no candidates.
+    // doubles as the skip gate for an empty or incompatible test world.
     const { actors } = await client.searchActors({ limit: 500 });
     for (const actor of actors) {
       const raw = client.getRawActor(actor._id) as
         | { system?: { currency?: { gp?: unknown } } }
         | undefined;
       const gp = raw?.system?.currency?.gp;
-      if (typeof gp === 'number') {
+      if (typeof gp === 'number' && Number.isFinite(gp)) {
         target = { id: actor._id, name: actor.name, gp };
         break;
       }
@@ -52,21 +50,19 @@ describe('Actor write operations', () => {
   });
 
   afterAll(async () => {
-    // Best-effort cleanup if a test left the item behind (e.g. delete failed).
-    if (client && target && createdItemId) {
-      await client.deleteActorItem(target.id, createdItemId).catch(() => {});
-    }
     if (client) {
       await client.disconnect();
     }
   });
 
-  it('create_actor_item adds an inline item to an actor', (ctx) => {
+  it('creates, updates and deletes a temporary actor item with read-back', async (ctx) => {
     if (!target) {
-      return ctx.skip();
+      return ctx.skip('Requires a test actor with finite system.currency.gp');
     }
-    return (async () => {
-      const created = await client.createActorItem(target!.id, {
+    const actorId = target.id;
+    let createdItemId: string | undefined;
+    try {
+      const created = await client.createActorItem(actorId, {
         type: 'inline',
         item: {
           name: 'MCP integration test item',
@@ -77,48 +73,50 @@ describe('Actor write operations', () => {
       createdItemId = (created as { _id?: string })._id;
       expect(createdItemId).toBeTruthy();
       expect(created).toMatchObject({ name: 'MCP integration test item' });
-    })();
-  });
-
-  it('update_actor_item patches the item system data', (ctx) => {
-    if (!target || !createdItemId) {
-      return ctx.skip();
-    }
-    return (async () => {
-      const updated = await client.updateActorItem(target!.id, createdItemId!, { quantity: 3 });
-      expect(updated).toBeTruthy();
-      // The server echoes the updated document; when present, quantity reflects the patch.
-      const quantity = (updated as { system?: { quantity?: number } })?.system?.quantity;
-      if (quantity !== undefined) {
-        expect(quantity).toBe(3);
+      if (!createdItemId) {
+        throw new Error('Created item acknowledgement omitted its identifier');
       }
-    })();
+      await client.refreshWorldData();
+      expect(client.getRawActor(actorId)?.items).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ _id: createdItemId, name: 'MCP integration test item' }),
+        ]),
+      );
+
+      await client.updateActorItem(actorId, createdItemId, { quantity: 3 });
+      await client.refreshWorldData();
+      expect(
+        client.getRawActor(actorId)?.items?.find((item) => item._id === createdItemId),
+      ).toMatchObject({
+        system: { quantity: 3 },
+      });
+    } finally {
+      if (createdItemId) {
+        await client.deleteActorItem(actorId, createdItemId);
+        await client.refreshWorldData();
+        expect(client.getRawActor(actorId)?.items?.some((item) => item._id === createdItemId)).toBe(
+          false,
+        );
+      }
+    }
   });
 
-  it('update_actor_attributes mutates then restores currency.gp', (ctx) => {
+  it('update_actor_attributes mutates then restores currency.gp', async (ctx) => {
     if (!target) {
-      return ctx.skip();
+      return ctx.skip('Requires a test actor with finite system.currency.gp');
     }
-    return (async () => {
-      const set = await client.updateActorAttribute(target!.id, { 'currency.gp': target!.gp + 1 });
+    const { id, gp } = target;
+    try {
+      const set = await client.updateActorAttribute(id, { 'currency.gp': gp + 1 });
       expect(set.success).toBe(true);
       expect(set.updatedAttributes).toHaveProperty('currency.gp');
-
-      // Restore the original value so world state is left unchanged.
-      const restored = await client.updateActorAttribute(target!.id, {
-        'currency.gp': target!.gp,
-      });
+      await client.refreshWorldData();
+      expect(client.getRawActor(id)).toMatchObject({ system: { currency: { gp: gp + 1 } } });
+    } finally {
+      const restored = await client.updateActorAttribute(id, { 'currency.gp': gp });
       expect(restored.success).toBe(true);
-    })();
-  });
-
-  it('delete_actor_item removes the created item', (ctx) => {
-    if (!target || !createdItemId) {
-      return ctx.skip();
+      await client.refreshWorldData();
+      expect(client.getRawActor(id)).toMatchObject({ system: { currency: { gp } } });
     }
-    return (async () => {
-      await expect(client.deleteActorItem(target!.id, createdItemId!)).resolves.toBeUndefined();
-      createdItemId = undefined;
-    })();
   });
 });

@@ -30,3 +30,7 @@ This directory contains ADRs for the foundryvtt-mcp project using [MADR format](
 # Or create manually following MADR format:
 # docs/adrs/{NNNN}-{kebab-case-title}.md
 ```
+
+## Current provider revision
+
+- [ADR-016: Explicit providers, named reads and native writes](0016-explicit-read-providers.md) supersedes the older overhaul transport/runtime decisions.
