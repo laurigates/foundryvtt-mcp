@@ -77,7 +77,7 @@ Fallbacks after a failed bridge call are not shown.
 | `get_actor_details` | Read HP, AC, abilities and level for a known actor ID. In dual mode it adds prepared AC, max HP and a **Saving Throws** line from the bridge. | Not a complete biography or owned-inventory listing. In Socket.IO mode, non-flat AC, character max HP and save totals print as unavailable ([ADR-012](../adrs/0012-derived-values-from-source-data.md)). |
 | `search_items` | Find world-level items by name/type. | Not actor-owned items or packs; the rarity filter applies only in the deprecated REST-only mode. |
 | `search_compendium` | Search enabled compendium packs with filters and cursors. | **Needs the REST bridge** (dual or REST-only mode); hidden in Socket.IO mode. Read-only. Blocked on the bridge's missing compendium route (see above). |
-| `get_scene_info` | Read current or specified scene's metadata. | Does not report walls, token coordinates or grid details; does not switch/edit scenes. |
+| `get_scene_info` | Read the current scene or inspect a scene by ID, including its dimensions, background path (initial level on Foundry v14) and grid settings when present. | Does not fetch the image, report walls or token coordinates, or switch/edit scenes. |
 | `search_journals` | Match journal **names**, page **names** and page **text** (case-insensitive substring); returns matching entries and their IDs. | Substring matching only (no ranking, no HTML stripping of the matched text); use `get_journal` for page excerpts. |
 | `get_journal` | Return text excerpts of a journal's pages. | HTML stripped; up to 500 characters per page. |
 | `get_users` | Read users and online presence from world data. | Relies on available world state. |
