@@ -4,7 +4,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 import type { FoundryClient } from '../../src/foundry/client.js';
-import { createTestClient } from './setup.js';
+import { createConnectedClient, createTestClient } from './setup.js';
 
 describe('Authentication', () => {
   let client: FoundryClient | null = null;
@@ -40,21 +40,25 @@ describe('Authentication', () => {
 
   it('connects with direct userId bypass', async () => {
     // First connect to discover the userId
-    const discoveryClient = createTestClient();
-    await discoveryClient.connect();
-    const users = discoveryClient.getUsers();
-    await discoveryClient.disconnect();
-
-    const testUser = users.users.find(
-      (u) => u.name === (process.env.FOUNDRY_USERNAME || 'test-user'),
-    );
-    expect(testUser).toBeDefined();
+    const discoveryClient = await createConnectedClient();
+    let userId: string | undefined;
+    try {
+      userId = discoveryClient
+        .getUsers()
+        .users.find((user) =>
+          process.env.FOUNDRY_USER_ID
+            ? user._id === process.env.FOUNDRY_USER_ID
+            : user.name === process.env.FOUNDRY_USERNAME,
+        )?._id;
+    } finally {
+      await discoveryClient.disconnect();
+    }
+    if (!userId) {
+      throw new Error('The configured test user was absent from the world snapshot');
+    }
 
     // Connect using direct userId
-    client = createTestClient({
-      username: undefined,
-      userId: testUser!._id,
-    });
+    client = createTestClient({ userId });
     await client.connect();
 
     expect(client.isConnected()).toBe(true);

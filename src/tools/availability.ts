@@ -17,7 +17,12 @@
  * completeness test in availability.test.ts.
  */
 
-import { sourceOrder, TOOL_CAPABILITIES } from '../foundry/capabilities.js';
+import {
+  CAPABILITY_SOURCES,
+  CORE_TOOL_CAPABILITIES,
+  sourceOrder,
+  type ToolCapabilityRegistry,
+} from '../foundry/capabilities.js';
 import type { TransportMode } from '../foundry/transport.js';
 import { getAllTools } from './definitions.js';
 
@@ -26,6 +31,8 @@ export type ToolTransport = TransportMode;
 export interface ToolAvailability {
   transport: ToolTransport;
   writeEnabled: boolean;
+  /** Supplied by the active target; transport-only compatibility callers omit it. */
+  providerCapabilities?: ReadonlySet<string>;
 }
 
 /**
@@ -51,12 +58,25 @@ export type ToolGateResult =
 export function checkToolAvailability(
   name: string,
   availability: ToolAvailability,
+  registry: ToolCapabilityRegistry = CORE_TOOL_CAPABILITIES,
 ): ToolGateResult {
-  const primary = TOOL_CAPABILITIES[name]?.[0];
+  const registration = registry.get(name);
+  const primary = registration?.capabilities[0];
   if (primary === undefined) {
     return { status: 'unknown' };
   }
   const servable = sourceOrder(primary, availability.transport).length > 0;
+
+  const required = CAPABILITY_SOURCES[primary].providerCapabilities ?? [];
+  if (
+    (availability.providerCapabilities !== undefined || registration?.dynamic) &&
+    required.some((capability) => !availability.providerCapabilities?.has(capability))
+  ) {
+    return {
+      status: 'blocked',
+      reason: `Tool "${name}" requires provider capabilities: ${required.join(', ')}.`,
+    };
+  }
 
   if (primary === 'writes') {
     if (!servable) {

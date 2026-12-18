@@ -3,19 +3,21 @@
  */
 
 import { FoundryClient, type FoundryClientConfig } from '../../src/foundry/client.js';
-
-const DEFAULT_CONFIG: FoundryClientConfig = {
-  baseUrl: process.env.FOUNDRY_URL || 'http://localhost:30001',
-  username: process.env.FOUNDRY_USERNAME || 'test-user',
-  password: process.env.FOUNDRY_PASSWORD || 'test-password',
-  timeout: 15000,
-};
+import { liveConfiguration } from './global-setup.js';
 
 /**
  * Creates a configured FoundryClient for integration tests.
  */
 export function createTestClient(overrides?: Partial<FoundryClientConfig>): FoundryClient {
-  return new FoundryClient({ ...DEFAULT_CONFIG, ...overrides });
+  const config = { ...liveConfiguration(process.env), ...overrides };
+  // An explicit username test must not authenticate with an inherited userId.
+  if (overrides && Object.hasOwn(overrides, 'username') && !Object.hasOwn(overrides, 'userId')) {
+    delete config.userId;
+  }
+  if (overrides && Object.hasOwn(overrides, 'userId') && !Object.hasOwn(overrides, 'username')) {
+    delete config.username;
+  }
+  return new FoundryClient(config);
 }
 
 /**
@@ -26,6 +28,18 @@ export async function createConnectedClient(
   overrides?: Partial<FoundryClientConfig>,
 ): Promise<FoundryClient> {
   const client = createTestClient(overrides);
-  await client.connect();
-  return client;
+  try {
+    await client.connect();
+    return client;
+  } catch (error) {
+    try {
+      await client.disconnect();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        'Live connection and its cleanup both failed',
+      );
+    }
+    throw error;
+  }
 }

@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "id": "item-piles-14-demo",
+      "label": "Item Piles GM integration examples",
+      "expectedWorldId": "REPLACE_WITH_WORLD_ID",
+      "expectedOrigin": "https://foundry.example.invalid",
+      "writeEnabled": false,
+      "integrationsEnabled": true,
+      "provider": {
+        "kind": "composite",
+        "core": {
+          "kind": "socketio",
+          "baseUrl": "https://foundry.example.invalid",
+          "usernameEnv": "FOUNDRY_DEMO_USERNAME",
+          "passwordEnv": "FOUNDRY_DEMO_PASSWORD"
+        },
+        "execution": {
+          "kind": "local-rest-api",
+          "baseUrl": "https://local-bridge.example.invalid",
+          "apiKeyEnv": "FOUNDRY_DEMO_BRIDGE_API_KEY"
+        }
+      },
+      "integrationPackages": [
+        {
+          "kind": "module",
+          "id": "item-piles",
+          "path": "modules/item-piles/14"
+        }
+      ]
+    }
+  ]
+}

@@ -1,182 +1,235 @@
-# FoundryVTT MCP capability matrix (verified against source)
+# FoundryVTT MCP capability matrix
 
-This document distinguishes **MCP tools that are exposed and implemented** from capabilities of Foundry VTT in general. It is based on this repository's `src/tools/definitions.ts`, `src/tools/availability.ts`, `src/foundry/capabilities.ts`, `src/tools/handlers/` and `src/foundry/client.ts`. The source revision exposes **33 tools (22 read/query/utility and 11 write tools)** and **9 MCP resources**.
+This page describes the **target-scoped overhaul** on `feat/multiworld-provider-overhaul`. It summarizes source contracts, not verified live compatibility with every Foundry version, game system or module. For the implementation details see `src/tools/catalog.ts`, `src/tools/definitions.ts`, `src/providers/`, `src/tools/resources.ts` and [ADR-011](../adrs/0011-provider-session-integration-overhaul.md).
 
-**Evidence level:** implementation and routing inspected, and the per-mode tables below are pinned by tests (see [Keeping this page true](#keeping-this-page-true)). This is **not** a claim that all operations passed live end-to-end tests on every Foundry core version, world, system or combination of modules; dual mode has not yet run against a live Foundry and bridge. A method that exists internally but is not available via `tools/list` is not counted as an MCP tool.
+## Discovery and target routing
+
+The static catalog defines **33 core tools** (22 read/query/utility tools and
+11 mutating tools). The existing five management tools remain available. Adapters
+add one `list_operations` index and, when at least one named read is ready, one
+`read_operation` dispatcher. There are therefore **at most 40 MCP tool
+definitions** in the current implementation, independent of installed adapter
+operation count. Actual discovery still reflects target capabilities.
+
+`src/index.ts` uses `ToolCatalog` for both `tools/list` and `tools/call`. The catalog:
+
+- resolves `target_id` to a session; it is optional only with one configured target;
+- uses the same capability registration and availability gate for discovery and dispatch;
+- keeps local demo tools available on all systems, including an offline target;
+- checks connected state, provider capabilities and write opt-in on the selected target;
+- allows provider-specific narrowing of core tools and corresponding resources;
+- lists adapter contracts in a target-specific index rather than flattening them into MCP tools;
+- emits catalog-change notifications on session and integration state changes.
+
+`src/foundry/capabilities.ts` owns the core source table and `ToolCapabilityRegistry`.
+Each target registers its validated named-read operations separately.
+`src/tools/availability.ts` supplies the shared gate and the historical
+transport-only helpers. An operation registered for one target grants no access
+on another. A tool visible in the global catalog can still be unavailable on an
+individual target.
 
 ## Connection modes
 
-The mode is decided from configuration alone (`src/foundry/transport.ts`); an empty variable counts as unset. The design is recorded in [ADR-011](../adrs/0011-dual-mode-transport.md).
+Connection modes are resolved within a target. Provider kinds have separate capabilities and execution contracts:
 
-| Mode | Configuration | Consequences |
-| --- | --- | --- |
-| **Socket.IO** (`socket`, default) | `FOUNDRY_URL`, `FOUNDRY_USERNAME` or `FOUNDRY_USER_ID`, and `FOUNDRY_PASSWORD`. No `FOUNDRY_API_KEY`. | Authenticated connection to an active Foundry world. Loads world data and follows document changes. Needs no Foundry module. Prepared dnd5e values (non-flat AC, character max HP, save totals) are unavailable; compendium search, logs and system health are hidden. |
-| **Dual** (`dual`) | Socket.IO credentials as above, plus `FOUNDRY_API_KEY` and `FOUNDRY_REST_URL` (the [REST bridge](./configuration.md#optional-rest-bridge-augment), e.g. `http://localhost:3030`). | Everything Socket.IO mode offers, plus Foundry's dice engine from the bridge, and prepared actor values, compendium search, logs and system health once the bridge defects below are fixed. A failed bridge call falls back to the Socket.IO answer or an "unavailable" label; no Socket.IO tool is hidden while the bridge is down. A bridge that answers 5xx (for example, no GM browser client) is skipped for that capability for 30 seconds, so only the first call waits for it. |
-| **REST only** (`rest`, deprecated) | `FOUNDRY_API_KEY` without Socket.IO credentials, or with credentials but no `FOUNDRY_REST_URL` (then `FOUNDRY_URL` is treated as the bridge; this stays REST-only on purpose, with the warning, and is not promoted to dual mode). | Kept so older configurations behave as before; a warning is logged at startup. No writes, combat, journals, chat, users, world search or live updates. |
+| Provider | Connection and supported contract | Writes |
+|---|---|---|
+| `socketio` | Native authenticated Foundry session and world cache; optional historical REST augmentation | Existing core writes through `modifyDocument`, with opt-in |
+| `legacy-rest` | Historical `/api/*` bridge selected by legacy environment configuration | No native write path |
+| `local-rest-api` | Explicit local bridge with implemented API endpoints and named operations | No adapter or REST document writes |
+| `threehats` | Explicit ThreeHats HTTP API with supported read endpoints | No `/execute-js` and no HTTP document writes |
+| `rest-api` | Explicit `foundry-mcp-named-v1` contract, configured endpoint and implemented operation list | Named reads only; this contract is not assumed to exist in any upstream bridge |
+| `external` | Explicitly configured, trusted local Node provider package | Read-only extension contract; no automatic remote package download |
+| `composite` | Native Socket.IO core plus an explicitly selected execution provider for the same world | Core writes remain on native Socket.IO |
 
-`FOUNDRY_REST_URL` without `FOUNDRY_API_KEY` stays in Socket.IO mode and logs that the augment is off. `FOUNDRY_WRITE_ENABLED=true` enables the write tools only where Socket.IO is connected.
+Providers advertise only their implemented ports. Supported tools are further
+narrowed through `supportsTool` when a provider implements fewer operations than
+its transport mode would otherwise permit. A partial HTTP API must not imply a
+complete world snapshot or working diagnostics.
 
-The REST bridge is [laurigates/foundryvtt-local-rest-api](https://github.com/laurigates/foundryvtt-local-rest-api): a Foundry module plus a Node bridge server. It answers only while a GM is logged in through a browser with the module enabled. It is released (current release v2.1.2, Foundry v13 and v14); see the [configuration guide](./configuration.md#optional-rest-bridge-augment) for setup.
+Core ports include `core.read`, `core.cache`, `core.write`, `compendium.read` and
+`diagnostics.read`. Adapter named reads require both `runtime.named` and
+`runtime.execute`, an explicitly classified operation, compatible package versions
+and a successful runtime probe. An operation name is not proof that its remote
+implementation exists.
 
-For **remote Foundry on Linux**, the local MCP client can access a reachable `FOUNDRY_URL` over Socket.IO without opening a Foundry browser tab on the client's computer. Foundry must have an active world and an authorized user; actual network and version compatibility should be tested.
+`FOUNDRY_API_KEY` remains the historical bridge credential. Explicit targets use
+their own provider settings. Composite connections must agree on world, origin,
+system and Foundry generation; see [providers and targets](providers-and-targets.md).
+No mode retries an uncertain write through a different provider.
 
-## Tools by mode
+A composite currently requires both connections to be ready. An independent
+`socketio` target can provide separately available native access. Unit tests and
+fake endpoints do not establish live compatibility with either named provider.
 
-What answers each tool when every configured source is healthy, copied from `TOOL_MATRIX` in `src/tools/__tests__/capability-matrix.test.ts`.
+### Optional historical bridge on a Socket.IO target
 
-- `hidden`: left out of `tools/list` (even with `FOUNDRY_WRITE_ENABLED=true`), and a direct call is rejected with the reason.
-- `socket` / `rest` / `local`: the source that answers (Socket.IO, the REST bridge, or computed in the MCP process).
-- `+ rest (actor-derived)`: an augment answered by another source. `(no system-health)`: an augment the mode cannot serve.
-- `[write opt-in]`: also needs `FOUNDRY_WRITE_ENABLED=true`.
+`restUrl` and `restApiKey` add the historical `/api/*` bridge to one native target. This corresponds to upstream's dual transport mode and is independent of the ThreeHats relay used for integration bindings. The legacy environment selects this native-plus-bridge combination when `FOUNDRY_API_KEY`, `FOUNDRY_REST_URL` and native credentials are present. Explicit targets use only their own provider configuration. In this mode every bridge call is bracketed by an identity probe (`GET /api/world`), so the bridge cannot answer for a different world, system or origin; see [ADR-0011](../adrs/0011-dual-mode-transport.md).
 
-Fallbacks after a failed bridge call are not shown.
+Socket.IO continues to serve the world cache, combat, journals and native writes. The optional bridge supplies prepared actor values, Foundry's dice engine, compendium search and REST diagnostics. Failed reads fall back where a native/local answer exists. A bridge transport failure pauses bridge requests, while a server error pauses that capability, for 30 seconds. Neither mechanism changes target or retries an uncertain write. Native reads remain available when the optional bridge is unavailable; this differs from the two required connections of a `composite` provider.
 
-| MCP tool | `socket` | `dual` | `rest` (deprecated) |
-| --- | --- | --- | --- |
-| `roll_dice` | local | rest | rest |
-| `search_actors` | socket | socket + rest (actor-derived) | rest |
-| `get_actor_details` | socket | socket + rest (actor-derived) | rest |
-| `search_items` | socket | socket | rest |
-| `get_scene_info` | socket | socket | rest |
-| `generate_npc` | local | local | local |
-| `generate_loot` | local | local | local |
-| `lookup_rule` | local | local | local |
-| `diagnose_errors` | local | local | local |
-| `get_health_status` | socket (no system-health) | socket + rest (system-health) | rest |
-| `get_combat_state` | socket | socket | hidden |
-| `get_chat_messages` | socket | socket | hidden |
-| `get_users` | socket | socket | hidden |
-| `search_journals` | socket | socket | hidden |
-| `get_journal` | socket | socket | hidden |
-| `search_world` | socket | socket | hidden |
-| `get_world_summary` | socket | socket | hidden |
-| `refresh_world_data` | socket | socket | hidden |
-| `search_compendium` | hidden | rest | rest |
-| `get_recent_logs` | hidden | rest | rest |
-| `search_logs` | hidden | rest | rest |
-| `get_system_health` | hidden | rest | rest |
-| `update_actor_attributes` | socket [write opt-in] | socket [write opt-in] | hidden |
-| `create_actor_item` | socket [write opt-in] | socket [write opt-in] | hidden |
-| `update_actor_item` | socket [write opt-in] | socket [write opt-in] | hidden |
-| `delete_actor_item` | socket [write opt-in] | socket [write opt-in] | hidden |
-| `create_journal_entry` | socket [write opt-in] | socket [write opt-in] | hidden |
-| `start_combat` | socket [write opt-in] | socket [write opt-in] | hidden |
-| `next_turn` | socket [write opt-in] | socket [write opt-in] | hidden |
-| `end_combat` | socket [write opt-in] | socket [write opt-in] | hidden |
-| `set_initiative` | socket [write opt-in] | socket [write opt-in] | hidden |
-| `move_token` | socket [write opt-in] | socket [write opt-in] | hidden |
-| `apply_status_effect` | socket [write opt-in] | socket [write opt-in] | hidden |
+## Core read, query and utility tools (22)
 
-**Bridge route fixes released and checked live.** Two bridge defects affected these tools: diagnostics routing and the missing compendium route ([laurigates/foundryvtt-local-rest-api#6](https://github.com/laurigates/foundryvtt-local-rest-api/issues/6); `search_compendium`, `get_recent_logs`, `search_logs`, `get_system_health` and the system-health part of `get_health_status`), and actor reads that failed validation and ignored search filters ([laurigates/foundryvtt-local-rest-api#8](https://github.com/laurigates/foundryvtt-local-rest-api/issues/8); the prepared values in `get_actor_details` and `search_actors`). Both were fixed in its [PR #4](https://github.com/laurigates/foundryvtt-local-rest-api/pull/4) and shipped in v2.1.0. Dual mode was checked by hand on 2026-11-26 against a live dnd5e world: `get_health_status`, `get_actor_details` (prepared AC and save totals), `search_compendium`, `roll_dice` (Foundry's dice engine), `get_system_health` and `get_recent_logs` answered through the bridge. `search_actors`, `search_logs` and prepared max HP were not part of that check, and the parity integration test has still not run live.
+| Tool | What is implemented | Availability/limits |
+|---|---|---|
+| `roll_dice` | Dice total and breakdown | Grammar/remote evaluation depends on provider |
+| `search_actors` | Search world actors by name/type | Returns summaries, not a full list of embedded items |
+| `get_actor_details` | Basic actor information | Requires an actual actor ID |
+| `search_items` | World item search | Not a search of every actor's inventory |
+| `get_scene_info` | Current/selected scene metadata | Read-only; does not activate a scene |
+| `generate_npc` | Demonstration NPC text | Available on every system, including offline; creates no Actor |
+| `generate_loot` | Demonstration loot text | Available on every system, including offline; creates no items |
+| `lookup_rule` | Placeholder response | Available on every system; **no real rules database** |
+| `diagnose_errors` | Placeholder diagnosis | Not a real error investigator |
+| `get_health_status` | Connection and cache health summary | Partial without legacy diagnostics |
+| `get_combat_state` | Current combat snapshot | Needs `core.cache` |
+| `get_chat_messages` | Recent world chat | Needs `core.cache`; no posting tool |
+| `get_users` | Users/online presence | Needs `core.cache` |
+| `search_journals` | Journal name and page search | Needs `core.cache` |
+| `get_journal` | Journal page excerpts | Needs `core.cache` |
+| `search_world` | Search actors, items, scenes and journals by names **and selected narrative fields** | Needs `core.cache`; plain-text match excerpts, no semantic ranking or compendium-wide search |
+| `get_world_summary` | World metadata and collection counts | Needs `core.cache` |
+| `refresh_world_data` | Explicit resynchronization of the selected world | Needs `core.cache`; may invalidate session/integration state |
+| `search_compendium` | Pack search with filters | Requires `compendium.read` from a historical bridge, standalone or augmenting Socket.IO |
+| `get_recent_logs` | Historical REST backend logs | Requires `diagnostics.read` |
+| `search_logs` | Historical REST backend log search | Requires `diagnostics.read` |
+| `get_system_health` | Historical REST backend health metrics | Requires `diagnostics.read` |
 
-## Read, search, utility and diagnostic tools (22)
+`search_world` uses `src/foundry/world-search.ts` and returns the matching field/excerpt for content hits. It searches selected actor descriptions/biographies, item descriptions, scene annotations/tokens and journal page content, with HTML converted to plain text. It does not index arbitrary module fields or use an external search engine.
 
-| MCP tool | Implemented behavior | Important limits |
-| --- | --- | --- |
-| `search_actors` | Find world actors by name/type; summarize level and HP. In dual mode, max HP comes from the bridge. | Text output does **not** include actor IDs. |
-| `get_actor_details` | Read HP, AC, abilities and level for a known actor ID. In dual mode it adds prepared AC, max HP and a **Saving Throws** line from the bridge. | Not a complete biography or owned-inventory listing. In Socket.IO mode, non-flat AC, character max HP and save totals print as unavailable ([ADR-012](../adrs/0012-derived-values-from-source-data.md)). |
-| `search_items` | Find world-level items by name/type. | Not actor-owned items or packs; the rarity filter applies only in the deprecated REST-only mode. |
-| `search_compendium` | Search enabled compendium packs with filters and cursors. | **Needs the REST bridge** (dual or REST-only mode); hidden in Socket.IO mode. Read-only. Blocked on the bridge's missing compendium route (see above). |
-| `get_scene_info` | Read current or specified scene's metadata. | Does not report walls, token coordinates or grid details; does not switch/edit scenes. |
-| `search_journals` | Match journal **names**, page **names** and page **text** (case-insensitive substring); returns matching entries and their IDs. | Substring matching only (no ranking, no HTML stripping of the matched text); use `get_journal` for page excerpts. |
-| `get_journal` | Return text excerpts of a journal's pages. | HTML stripped; up to 500 characters per page. |
-| `get_users` | Read users and online presence from world data. | Relies on available world state. |
-| `get_combat_state` | Read active encounter and initiative order. | Reads cached Socket.IO world state. |
-| `get_chat_messages` | Read recent game chat. | No MCP tool for posting messages. |
-| `search_world` | Case-insensitive **name** matching for actors, items, scenes, journals. | Despite earlier descriptions, **not full-text search of document bodies**. |
-| `get_world_summary` | World metadata and collection counts. | Snapshot-dependent counts use cached Socket.IO data. |
-| `refresh_world_data` | Re-fetch full world snapshot. | Requires active Socket.IO; does not alter the world. |
-| `roll_dice` | Roll dice, returning a total and breakdown. | Portable grammar: dice terms/integers joined with + or -. Advanced modifiers are rejected. With the bridge (dual or REST-only), Foundry's Roll engine evaluates the formula, including parentheses; the local roller (Socket.IO mode, or the dual-mode fallback) rejects them. |
-| `generate_npc` | Generate a random NPC description and basic stats. | **Text only**; does not create a Foundry Actor. |
-| `generate_loot` | Generate simple coin amounts and item suggestions. | **Text only**; item list is fixed and `treasureType` does not affect the result. |
-| `lookup_rule` | Format a rule-search-like answer. | **Stub** returning template text; no real rules source is consulted. |
-| `get_recent_logs` | Read and filter recent Foundry logs. | Needs the REST bridge. |
-| `search_logs` | Search logs and show matching entries. | Needs the REST bridge. |
-| `get_system_health` | Fetch backend health/version/module and memory information. | Needs the REST bridge; not full CPU/disk monitoring. |
-| `diagnose_errors` | Format a diagnosis summary. | **Stub**: fixed response, not an actual investigation. |
-| `get_health_status` | Summarize the transport mode, the Socket.IO state, the bridge state (reachable, unreachable, answering with errors, rejected or unusable response, with the last error and running pauses), the world, and the bridge's system health. | System health needs the bridge; can warn about a stale world snapshot. |
+### Source data and prepared game values
 
-## Mutating tools (11)
+The native `world` snapshot contains stored source data rather than all values prepared by a running game system. Actor projections stay owned by the selected system package and Foundry generation. D&D 5e values that can be derived from source data include ability modifiers, character class levels and proficiency; runtime-dependent armor class, character maximum HP and saving-throw totals must not be presented as invented defaults. The optional historical bridge can supply its prepared actor fields. A missing field remains unavailable when no valid source provides it. See [derived values](../adrs/0012-derived-values-from-source-data.md).
 
-The following tools **are implemented and routed**. Every write is gated by `FOUNDRY_WRITE_ENABLED=true` (default false), an **active authenticated Socket.IO session** (Socket.IO or dual mode), and Foundry's GM/owner permissions. Start testing with writes disabled.
+Native cache updates follow both `modifyDocument` broadcasts and v14 `modifyDocumentBatch` events. An explicit `refresh_world_data` resynchronizes after missed updates; generic cache updates do not fully cover synthetic unlinked-token actors. See [live cache](../adrs/0013-live-world-cache-from-broadcasts.md) and [version-specific wire shapes](../adrs/0014-foundry-v13-v14-wire-shapes.md).
 
-| MCP tool | Implemented behavior | Boundaries and safety |
-| --- | --- | --- |
-| `update_actor_attributes` | Set absolute dot-path values under `actor.system` (HP, currency, slots, etc.). | Not a general-purpose Actor editor or relative damage/healing operation; some game-stat bounds are validated. |
-| `create_actor_item` | Create an inline Item embedded in an existing Actor. | `source.type=compendium` is **rejected at runtime** despite appearing in the input schema. |
-| `update_actor_item` | JSON-merge-patch the `system` data of an owned item. | Needs actor ID and embedded item ID; arrays replace, `null` removes fields. |
-| `delete_actor_item` | Delete an item owned by an Actor. | **Destructive; no built-in undo.** Confirm exact IDs before use. |
-| `create_journal_entry` | Create a JournalEntry with one or more text pages. | Optional folder and visibility; defaults to GM-only. No corresponding existing-journal edit/delete tool. |
-| `start_combat` | Create Combat and add combatants from chosen/current scene tokens. | Does **not** check for an existing encounter, so can create a second combat. |
-| `next_turn` | Move to next combat turn/round. | Can optionally skip defeated combatants. |
-| `end_combat` | End by deleting the active Combat document. | **Destructive**, not a pause action. |
-| `set_initiative` | Change a combatant's initiative. | Preserves current acting combatant's place when possible; requires combatant ID. |
-| `move_token` | Move a placed token to new x/y scene coordinates. | Does not provide pathfinding/collision planning or create tokens. |
-| `apply_status_effect` | Apply/remove an ActiveEffect status via a token's actor. | Handles linked and synthetic (unlinked) actors; requires a valid status ID. |
+## Core mutating tools (11)
 
-**IDs and read-before-write:** `search_actors`/`search_items` return text summaries **without IDs**. The `foundry://actors` and `foundry://items` resources expose IDs but cap each list at **100 entries**. `foundry://combat` includes combatant IDs in initiative order. No dedicated tool lists an actor's embedded item IDs. Do not guess IDs for destructive operations.
+| Tool | Action |
+|---|---|
+| `update_actor_attributes` | Patch supported actor system attributes |
+| `create_actor_item` | Create an embedded item on an actor |
+| `update_actor_item` | Update an actor's embedded item |
+| `delete_actor_item` | Delete an embedded item |
+| `create_journal_entry` | Create a journal with text pages |
+| `start_combat` | Create an encounter from selected scene tokens |
+| `next_turn` | Advance an active encounter |
+| `end_combat` | Delete an active encounter |
+| `set_initiative` | Set a combatant's initiative |
+| `move_token` | Move a token in a scene |
+| `apply_status_effect` | Add/remove a status effect on a token actor |
 
-## MCP resources (9)
+All core writes require `core.write`, a native Socket.IO source, the selected
+target's `writeEnabled: true` and remote user permissions. They use
+`modifyDocument`, including in a composite target. No REST provider accepts
+`core.modify_document` as a substitute, and the compact adapter dispatcher never
+exposes mutating operations as reads.
 
-All nine resources are listed in every mode. The source columns are copied from `RESOURCE_MATRIX` in `src/tools/__tests__/capability-matrix.test.ts`, which observes them by reading each resource through a `FoundryClient` with Socket.IO and the bridge mocked. `socket` means the answer comes from the world snapshot, `rest GET <route>` that the bridge was asked for that route, and `none` that neither answered: the resource returns an empty list or an unavailable message.
+Destructive operations have no general undo. An interrupted write may return `outcome_unknown` even if it was applied. **Inspect the selected world before retrying; never assume retries are safe.**
 
-| Resource URI | Contents | `socket` | `dual` | `rest` (deprecated) |
-| --- | --- | --- | --- | --- |
-| `foundry://actors` | First 100 actor summaries, IDs and total count. | socket | socket + rest GET /api/actors | rest GET /api/actors |
-| `foundry://items` | First 100 world item summaries, IDs and total count. | socket | socket | rest GET /api/items |
-| `foundry://scenes` | Scene IDs, names, active state. | socket | socket | none |
-| `foundry://scenes/current` | Current scene details or no-active-scene message. | socket | socket | rest GET /api/scenes/current |
-| `foundry://journals` | Journal IDs, names and page counts. | socket | socket | none |
-| `foundry://users` | Users and activity. | socket | socket | none |
-| `foundry://combat` | Active combat with combatants sorted by initiative. | socket | socket | none |
-| `foundry://world/settings` | World/system metadata. | socket | socket | rest GET /api/world |
-| `foundry://system/diagnostics` | Bridge diagnostics or unavailable notice. | none | rest GET /api/diagnostics/health | rest GET /api/diagnostics/health |
+Operation context checks stop unsent steps from continuing after a refresh,
+reconnect, shutdown or completed call. Ordinary same-target work waits for
+locally tracked provider requests even after a public error. A local
+timeout still cannot establish whether a remote mutation completed. Invalid
+native acknowledgement data is also an unknown outcome, not success.
 
-REST-only mode lists the scenes, journals, users and combat resources and then returns empty data (#333). The bridge routes `/api/scenes/current` correctly (a60decf on the module's `feat/v14-port`; on its `main` since its PR #3), so `foundry://scenes/current` in REST-only mode is not affected by laurigates/foundryvtt-local-rest-api#6, whose scenes item is stale.
+Foundry v14 may acknowledge a native write with `{ results: [...] }`, containing a primary response and side effects. The provider checks all response entries for errors and returns the primary result. This does not turn multiple target operations into a transaction or authorize replay after a timeout.
 
-## Fields one transport reports and the other does not
+## Management and the compact operation index
 
-For the same dnd5e documents, after the MCP's own mappers, the two transports differ in these fields. The reviewed list is `KNOWN_GAPS` in `src/foundry/parity.ts`; dual mode overlays every REST-only actor field onto the Socket.IO actor.
+| Tool | Purpose |
+|---|---|
+| `list_targets` | List configured targets and statuses even while worlds are offline |
+| `get_target_status` | Inspect target identity, capabilities and integration failures |
+| `list_systems` / `list_modules` | Inspect explicitly configured packages, generations, variant errors and readiness |
+| `reconnect_target` | Reconnect just the selected target |
+| `list_operations` | Paginated target-specific operation summaries, unavailable reasons and selected operation schemas |
+| `read_operation` | Invoke a registered named read using that target's schema and session; never a mutation |
 
-| Document | Only from the REST bridge | Only from Socket.IO |
-| --- | --- | --- |
-| Actor | `hp.max`, `ac.value`, `abilities.*.save` (prepared values, computed only in a browser client) | `hp.temp`, `attributes.prof` (the bridge route does not send them) |
-| Item | `price.value`, `price.denomination`, `weight`, `quantity`, `equipped`, `identified` (the Socket.IO mapper does not read them); `rarity` (the bridge sends `common` for an empty value) | `description` (the bridge's search route does not send it) |
-| World | `modules.*.id`, `modules.*.title`, `modules.*.active` (the Socket.IO mapper does not map the module list) | — |
+`list_operations` accepts `target_id`, optional exact `kind` and package `id`, an
+optional exact operation `operation`, `offset` and `limit` (default 50, maximum
+100). Summaries do not include every schema. Selecting one operation includes
+its `inputSchema` and response `outputSchema`, avoiding a large tool-discovery
+payload. The response includes `total` and `next_offset` for pagination.
 
-## Not exposed through this MCP interface
+Invoke it using the exact returned name:
 
-This section means **no registered MCP tool currently offers the operation**. It does **not** claim Foundry VTT or a future REST adapter cannot perform it.
+```json
+{
+  "name": "read_operation",
+  "arguments": {
+    "target_id": "campaign-a",
+    "operation": "module_item-piles_get_items",
+    "arguments": { "actor_uuid": "Actor.example" }
+  }
+}
+```
 
-- Create/delete world Actors or broadly edit the Actor document outside the exposed `actor.system` patch.
-- Create, delete or edit world scenes; switch the active scene; manage walls, doors, lights, tiles, drawings, regions, and sound emitters.
-- Create/delete scene tokens or perform collision-aware token movement.
-- Edit/delete existing journals; manage playlists, roll tables, decks, macro execution, or file operations through dedicated MCP tools.
-- Ask a specific player for a roll; send a new chat message.
-- Write to compendiums or import a compendium entry directly into an actor.
+The nested `arguments` object is validated against that target's operation schema.
+The example is not a compatibility claim: the package, named implementation and
+probe must actually be available. The existing `system_{id}_{operation}` and
+`module_{id}_{operation}` identifiers preserve exact package IDs, but are no longer
+individual MCP tool names. Direct invocation as an old tool name is rejected.
 
-## Example: local MCP client -> remote Linux Foundry (read only)
+The dispatcher is annotated read-only and rejects writes regardless of target
+write opt-in. There is no exposed adapter mutation dispatcher. Status may report
+a package operation as unavailable because its write path is unsupported; a core
+patch must not be described as an equivalent system or module transaction.
 
-The canonical Socket.IO client configuration lives in the [integration guide](./integration.md#connect-via-socketio-default). Use an account with the minimum permissions required, put real credentials in private client configuration (not in the repository), and set `FOUNDRY_WRITE_ENABLED=true` only after validating read behavior and backups.
+Packages use `systems/<id>/<generation>/` and `modules/<id>/<generation>/` and are
+loaded only from explicitly allowed package IDs and locations. Selection never
+falls back to another Foundry generation. Both Foundry and upstream support use
+`minimum` / `verified` / `maximum` ranges. `verified` records performed runtime
+evidence; it must not be populated from a source reference or unit-test fixture.
 
-## Keeping this page true
+The same operation name can have different schemas on different targets. The
+catalog indexes and validates each independently, including when JSON Schema
+`$id` values are reused across package generations. It never picks a schema by
+load order or suppresses both targets because their contracts differ.
 
-Three tests fail when the difference between the modes changes, and each failure names the files to update together: the matrix, `KNOWN_GAPS`, this page, and [ADR-011](../adrs/0011-dual-mode-transport.md) when a gap opens or closes.
+Malformed packages remain diagnosable without suppressing healthy integrations.
+An absent executable adapter also does not remove generic core HP/AC already
+present in source data. Core projections and existing native mutation bounds are separate from executable adapter version compatibility, so changing an adapter range cannot remove native validation safeguards. A malformed optional
+display descriptor falls back to generic reads, while package-directory escapes
+remain rejected.
 
-- `src/tools/__tests__/capability-matrix.test.ts`: the tool and resource tables above.
-- `src/foundry/__tests__/parity-contract.test.ts`: the field table above, on one dnd5e scenario.
-- `tests/integration/parity.integration.test.ts`: the same comparison against a live Foundry and bridge; it skips without credentials and has not yet run live.
+Integration results include `target_id`, `world_id`, `session_generation` and
+`result`. Result schemas preserve local references and nested resource scope.
+Typed errors omit `structuredContent` when it would violate the success schema.
+See [choosing calls](core-system-module-calls.md) for inspection and invocation
+examples and [writing integrations](writing-integrations.md) for package setup.
 
-## Source references
+The D&D 5e, PF2e and Item Piles packages remain experimental. Contract tests,
+source-version gates and fake endpoints establish no live compatibility by
+themselves. A named binding implementation must exist in the configured provider
+or companion Foundry module before an adapter becomes usable.
 
-- Tool names, input schemas and descriptions: [`src/tools/definitions.ts`](../../src/tools/definitions.ts)
-- Mode selection: [`src/foundry/transport.ts`](../../src/foundry/transport.ts)
-- Per-capability sources and the tool-to-capability map: [`src/foundry/capabilities.ts`](../../src/foundry/capabilities.ts)
-- Tool availability gate: [`src/tools/availability.ts`](../../src/tools/availability.ts)
-- Handler dispatch: [`src/tools/router.ts`](../../src/tools/router.ts)
-- Implemented tool handlers: [`src/tools/handlers/`](../../src/tools/handlers)
-- Reads, fallback, write gating and socket mutations: [`src/foundry/client.ts`](../../src/foundry/client.ts)
-- Bridge response mapping: [`src/foundry/rest-mappers.ts`](../../src/foundry/rest-mappers.ts)
-- Resource names: [`src/tools/resources.ts`](../../src/tools/resources.ts)
-- Resource payloads and truncation: [`src/tools/handlers/resources.ts`](../../src/tools/handlers/resources.ts)
-- Environment variables: [`src/config/index.ts`](../../src/config/index.ts)
+## MCP resources: 9 base definitions, target-qualified URLs
+
+`src/tools/resources.ts` defines 9 resource types. The catalog only lists resources from **ready targets** whose provider supports their required capability and corresponding read operation. For example:
+
+```text
+foundry://targets/campaign-a/actors
+foundry://targets/campaign-a/items
+foundry://targets/campaign-b/combat
+```
+
+| Base resource | Contents |
+|---|---|
+| `foundry://actors` | Up to 100 actor summaries with IDs and total count |
+| `foundry://items` | Up to 100 world item summaries with IDs and total count |
+| `foundry://scenes` | Scenes |
+| `foundry://scenes/current` | Active scene |
+| `foundry://journals` | Journal entries |
+| `foundry://users` | Users/presence |
+| `foundry://combat` | Active combat state |
+| `foundry://world/settings` | World/system settings |
+| `foundry://system/diagnostics` | Legacy REST diagnostics, capability-dependent |
+
+When only one target is configured, unqualified legacy resource aliases are also listed and remain readable, subject to readiness and capabilities. With multiple targets use `foundry://targets/<target_id>/<path>`; duplicate upstream document IDs across different worlds are not interchangeable. Core tool content keeps its original shape, with target provenance added in `_meta`; see [Backward compatibility](backward-compatibility.md).
+
+## Not exposed as generic MCP capabilities
+
+There is no unrestricted JavaScript execution tool, automatic cross-world synchronization, cross-world transaction support, universal rules lookup, or native pack-write tool. The shipped D&D 5e, PF2e and Item Piles adapters are intentionally narrow. Live Foundry/system/module compatibility must be demonstrated separately.
+
+For a client connecting to a remote Linux Foundry host, see [Remote Linux](remote-linux.md) for networking and [Providers and targets](providers-and-targets.md) for the current target-scoped configuration.

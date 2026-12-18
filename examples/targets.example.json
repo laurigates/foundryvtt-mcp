@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "id": "native-world",
+      "label": "Native Socket.IO campaign",
+      "expectedWorldId": "replace-with-world-a-id",
+      "expectedOrigin": "https://foundry-a.example.invalid",
+      "writeEnabled": false,
+      "integrationPackages": [],
+      "provider": {
+        "kind": "socketio",
+        "baseUrl": "https://foundry-a.example.invalid",
+        "usernameEnv": "FOUNDRY_A_USERNAME",
+        "passwordEnv": "FOUNDRY_A_PASSWORD"
+      }
+    },
+    {
+      "id": "local-bridge-world",
+      "label": "Local REST API reads",
+      "expectedWorldId": "replace-with-world-b-id",
+      "writeEnabled": false,
+      "integrationPackages": [],
+      "provider": {
+        "kind": "local-rest-api",
+        "baseUrl": "http://127.0.0.1:3030",
+        "apiKeyEnv": "LOCAL_BRIDGE_API_KEY"
+      }
+    },
+    {
+      "id": "threehats-world",
+      "label": "ThreeHats REST relay reads",
+      "expectedWorldId": "replace-with-world-c-id",
+      "writeEnabled": false,
+      "integrationPackages": [],
+      "provider": {
+        "kind": "threehats",
+        "relayUrl": "https://relay.example.invalid",
+        "apiKeyEnv": "THREEHATS_API_KEY",
+        "clientId": "replace-with-paired-client-c"
+      }
+    }
+  ]
+}

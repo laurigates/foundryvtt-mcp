@@ -32,6 +32,7 @@ export type Capability =
   | 'system-health'
   | 'connection-health'
   | 'writes'
+  | 'named-operations'
   | 'local';
 
 export interface CapabilitySpec {
@@ -39,31 +40,50 @@ export interface CapabilitySpec {
   readonly sources: readonly DataSource[];
   /** Tried first whenever the mode has it. */
   readonly preferred: DataSource;
+  /** Provider ports required when a target-scoped gate has a live provider. */
+  readonly providerCapabilities?: readonly string[];
 }
 
 export const CAPABILITY_SOURCES: Readonly<Record<Capability, CapabilitySpec>> = {
   /** Base actor data: name, type, HP value, ability scores, class levels. */
-  actors: { sources: ['socket', 'rest'], preferred: 'socket' },
+  actors: { sources: ['socket', 'rest'], preferred: 'socket', providerCapabilities: ['core.read'] },
   /**
    * Values dnd5e computes in `prepareData` (AC, max HP, save totals). Only a
    * browser client has them, so the bridge is preferred; Socket.IO falls back
    * to what is exact from source data (#309) and labels the rest (#308).
    */
   'actor-derived': { sources: ['rest', 'socket'], preferred: 'rest' },
-  items: { sources: ['socket', 'rest'], preferred: 'socket' },
-  scenes: { sources: ['socket', 'rest'], preferred: 'socket' },
-  'world-info': { sources: ['socket', 'rest'], preferred: 'socket' },
+  items: { sources: ['socket', 'rest'], preferred: 'socket', providerCapabilities: ['core.read'] },
+  scenes: { sources: ['socket', 'rest'], preferred: 'socket', providerCapabilities: ['core.read'] },
+  'world-info': {
+    sources: ['socket', 'rest'],
+    preferred: 'socket',
+    providerCapabilities: ['core.read'],
+  },
   /** Combat, chat, users, journals, world search and counts: the cached snapshot. */
-  'world-snapshot': { sources: ['socket'], preferred: 'socket' },
+  'world-snapshot': {
+    sources: ['socket'],
+    preferred: 'socket',
+    providerCapabilities: ['core.cache'],
+  },
   /** Foundry's own Roll engine via the bridge, else the local roller. */
   dice: { sources: ['rest', 'local'], preferred: 'rest' },
-  compendium: { sources: ['rest'], preferred: 'rest' },
-  logs: { sources: ['rest'], preferred: 'rest' },
-  'system-health': { sources: ['rest'], preferred: 'rest' },
+  compendium: { sources: ['rest'], preferred: 'rest', providerCapabilities: ['compendium.read'] },
+  logs: { sources: ['rest'], preferred: 'rest', providerCapabilities: ['diagnostics.read'] },
+  'system-health': {
+    sources: ['rest'],
+    preferred: 'rest',
+    providerCapabilities: ['diagnostics.read'],
+  },
   /** get_health_status: reports whichever connections exist. */
   'connection-health': { sources: ['socket', 'rest'], preferred: 'socket' },
   /** Mutations and broadcasts: Socket.IO `modifyDocument` only. */
-  writes: { sources: ['socket'], preferred: 'socket' },
+  writes: { sources: ['socket'], preferred: 'socket', providerCapabilities: ['core.write'] },
+  'named-operations': {
+    sources: ['rest'],
+    preferred: 'rest',
+    providerCapabilities: ['runtime.named', 'runtime.execute'],
+  },
   local: { sources: ['local'], preferred: 'local' },
 };
 
@@ -110,6 +130,57 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
   move_token: ['writes'],
   apply_status_effect: ['writes'],
 };
+
+export interface RegisteredToolCapability {
+  readonly capabilities: readonly Capability[];
+  readonly readOnly: boolean;
+  readonly dynamic: boolean;
+}
+
+/** Metadata supplied by the target's validated integration manager, not MCP input. */
+export interface OperationCapability {
+  readonly name: string;
+  readonly readOnly: boolean;
+  readonly execution?: 'named-read' | 'socket-write';
+}
+
+/**
+ * Core and adapter operations share one capability lookup. Each target owns its
+ * registrations; a package on one world can never grant another world access.
+ * The current extension contract only admits named reads. Native core writes
+ * remain classified above, and no adapter write is inferred from its name.
+ */
+export class ToolCapabilityRegistry {
+  private readonly operations = new Map<string, RegisteredToolCapability>();
+
+  constructor(operations: readonly OperationCapability[] = []) {
+    for (const operation of operations) {
+      if (
+        !Object.hasOwn(TOOL_CAPABILITIES, operation.name) &&
+        operation.readOnly &&
+        operation.execution === 'named-read'
+      ) {
+        this.operations.set(operation.name, {
+          capabilities: ['named-operations'],
+          readOnly: true,
+          dynamic: true,
+        });
+      }
+    }
+  }
+
+  get(name: string): RegisteredToolCapability | undefined {
+    if (Object.hasOwn(TOOL_CAPABILITIES, name)) {
+      const capabilities = TOOL_CAPABILITIES[name];
+      if (capabilities) {
+        return { capabilities, readOnly: capabilities[0] !== 'writes', dynamic: false };
+      }
+    }
+    return this.operations.get(name);
+  }
+}
+
+export const CORE_TOOL_CAPABILITIES = new ToolCapabilityRegistry();
 
 const MODE_SOURCES: Readonly<Record<TransportMode, ReadonlySet<DataSource>>> = {
   socket: new Set<DataSource>(['socket', 'local']),

@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "targets": [
+    {
+      "id": "native-read",
+      "label": "Native Socket.IO read verification",
+      "expectedWorldId": "replace-with-native-world-id",
+      "writeEnabled": false,
+      "integrationPackages": [],
+      "provider": {
+        "kind": "socketio",
+        "baseUrl": "http://foundry.example.invalid:30000",
+        "usernameEnv": "LIVE_NATIVE_USERNAME",
+        "passwordEnv": "LIVE_NATIVE_PASSWORD",
+        "timeout": 10000,
+        "retryAttempts": 0
+      }
+    },
+    {
+      "id": "bridge-read",
+      "label": "Local bridge read verification",
+      "expectedWorldId": "replace-with-bridge-world-id",
+      "writeEnabled": false,
+      "integrationPackages": [],
+      "provider": {
+        "kind": "local-rest-api",
+        "baseUrl": "http://bridge.example.invalid:3030",
+        "apiKeyEnv": "LIVE_LOCAL_API_KEY",
+        "timeout": 10000
+      }
+    },
+    {
+      "id": "relay-read",
+      "label": "ThreeHats read verification",
+      "expectedWorldId": "replace-with-relay-world-id",
+      "writeEnabled": false,
+      "integrationPackages": [],
+      "provider": {
+        "kind": "threehats",
+        "relayUrl": "https://relay.example.invalid",
+        "apiKeyEnv": "LIVE_THREEHATS_API_KEY",
+        "clientId": "replace-with-paired-client-id",
+        "timeout": 10000
+      }
+    }
+  ]
+}
