@@ -1,9 +1,9 @@
 {
-  "format_version": "3.2.0",
+  "format_version": "3.5.0",
   "created_at": "2026-03-03T00:00:00Z",
-  "updated_at": "2026-03-12T13:47:26Z",
+  "updated_at": "2026-12-14T05:58:00Z",
   "created_by": {
-    "blueprint_plugin": "3.2.0"
+    "blueprint_plugin": "3.52.7"
   },
   "project": {
     "name": "foundryvtt-mcp",
@@ -21,7 +21,6 @@
     "has_adrs": true,
     "has_prps": true,
     "has_work_orders": true,
-    "has_ai_docs": true,
     "has_modular_rules": true,
     "has_feature_tracker": true,
     "has_document_detection": true,
@@ -142,5 +141,39 @@
       "stats": {},
       "context": {}
     }
-  }
+  },
+  "automation": {
+    "autonomy_level": 0,
+    "interaction_mode": "normal",
+    "work_orders": {
+      "auto_draft": false,
+      "auto_execute": false
+    }
+  },
+  "upgrade_history": [
+    {
+      "from": "3.2.0",
+      "to": "3.3.0",
+      "date": "2026-12-14T05:58:00Z",
+      "changes": [
+        "Standalone project: no workspaces block"
+      ]
+    },
+    {
+      "from": "3.3.0",
+      "to": "3.4.0",
+      "date": "2026-12-14T05:58:00Z",
+      "changes": [
+        "Added automation block (autonomy_level 0)"
+      ]
+    },
+    {
+      "from": "3.4.0",
+      "to": "3.5.0",
+      "date": "2026-12-14T05:58:00Z",
+      "changes": [
+        "id_registry maintained by one engine (blueprint-autorun.sh --registry-reconcile)"
+      ]
+    }
+  ]
 }
