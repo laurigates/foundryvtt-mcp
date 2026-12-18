@@ -147,7 +147,7 @@ Ask your AI assistant things like:
 - `get_actor_details` — detailed character information
 - `search_items` — find equipment, spells, consumables
 - `search_compendium` — search enabled compendium packs by name/metadata (**requires the REST bridge**)
-- `get_scene_info` — current scene details
+- `get_scene_info` — active or specified scene details, including background path and grid metadata when available
 - `search_journals` — search notes and handouts
 - `get_journal` — retrieve a specific journal entry
 - `get_users` — list users, roles, and live online status

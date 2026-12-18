@@ -31,6 +31,7 @@ import {
   RestShapeError,
 } from './rest-mappers.js';
 import { probeRestModule, RestKeyRejectedError, RestProbeResponseError } from './rest-probe.js';
+import { worldSceneToFoundry } from './scene-metadata.js';
 import { resolveTransportPlan, type TransportMode } from './transport.js';
 import type {
   ActorAttributeUpdateResult,
@@ -2361,30 +2362,6 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
   }
 
   return actor;
-}
-
-function worldSceneToFoundry(s: WorldScene): FoundryScene {
-  const scene: FoundryScene = {
-    _id: s._id,
-    name: s.name,
-    active: s.active,
-    navigation: s.navigation,
-    width: s.width,
-    height: s.height,
-    padding: s.padding,
-    shiftX: 0,
-    shiftY: 0,
-    globalLight: s.globalLight,
-    darkness: s.darkness,
-  };
-  if (s.img) {
-    scene.img = s.img;
-  }
-  const desc = (s.flags as Record<string, unknown>)?.description;
-  if (typeof desc === 'string') {
-    scene.description = desc;
-  }
-  return scene;
 }
 
 /**
