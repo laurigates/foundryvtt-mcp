@@ -53,6 +53,18 @@ import {
 } from './handlers/world.js';
 import { toolRegistry } from './registry.js';
 
+/** Local computations, bridge-only reads and diagnostics do not need a native snapshot. */
+const SNAPSHOT_INDEPENDENT_TOOLS = new Set([
+  'roll_dice',
+  'search_compendium',
+  'refresh_world_data',
+  'get_health_status',
+  'get_recent_logs',
+  'search_logs',
+  'get_system_health',
+  'diagnose_errors',
+]);
+
 /**
  * Routes tool requests to appropriate handlers
  */
@@ -64,6 +76,12 @@ export async function routeToolRequest(
   diagnosticSystem: DiagnosticSystem,
 ): Promise<ToolResult> {
   logger.debug(`Routing tool request: ${name}`, { args });
+
+  // Foundry excludes the requesting socket from write broadcasts. A later
+  // operation must reconcile any stale cache before handlers use it.
+  if (!SNAPSHOT_INDEPENDENT_TOOLS.has(name)) {
+    await foundryClient.ensureFreshWorldData();
+  }
 
   // Try the new registry system first
   if (toolRegistry.has(name)) {
@@ -331,5 +349,8 @@ export async function routeResourceRequest(
   diagnosticsClient: DiagnosticsClient,
 ) {
   logger.debug(`Routing resource request: ${uri}`);
+  if (uri !== 'foundry://system/diagnostics') {
+    await foundryClient.ensureFreshWorldData();
+  }
   return handleReadResource(uri, foundryClient, diagnosticsClient);
 }

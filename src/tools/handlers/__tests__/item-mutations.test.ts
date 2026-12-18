@@ -154,6 +154,7 @@ describe('item mutation handlers', () => {
       );
 
       expect(result.content[0].text).toContain('Item Updated');
+      expect(result.content[0].text).toContain('**Item:** Longsword (weapon)');
       expect(result.content[0].text).toContain('equipped');
       expect(mockClient.updateActorItem).toHaveBeenCalledWith(VALID_ACTOR_ID, VALID_ITEM_ID, {
         equipped: true,
@@ -301,15 +302,15 @@ describe('FoundryClient item mutations (modifyDocument)', () => {
       baseUrl: 'http://localhost:30000',
       writeEnabled: opts.writeEnabled ?? true,
     });
-    // The ack echoes the first created/updated document (or empty for delete).
+    // A created document receives its server id; deletes return ids (or an empty result).
     const emit = vi.fn(((_event, payload, cb) => {
       const op = (
         payload as {
-          operation?: { data?: unknown[]; updates?: unknown[] };
+          operation?: { data?: Record<string, unknown>[]; updates?: Record<string, unknown>[] };
         }
       ).operation;
       const echoed = op?.data?.[0] ?? op?.updates?.[0];
-      cb({ result: echoed ? [echoed] : [] });
+      cb({ result: echoed ? [{ _id: VALID_ITEM_ID, ...echoed }] : [] });
     }) as SocketEmitMock);
     if (opts.connected !== false) {
       (client as unknown as { socket: { connected: boolean; emit: SocketEmitMock } }).socket = {
@@ -371,6 +372,42 @@ describe('FoundryClient item mutations (modifyDocument)', () => {
         recursive: true,
       },
     });
+  });
+
+  it('reports a confirmed update delta without inventing the item name or type', async () => {
+    const client = buildClient();
+    const result = await handleUpdateActorItem(
+      { actorId: VALID_ACTOR_ID, itemId: VALID_ITEM_ID, patch: { quantity: 3 } },
+      client,
+    );
+
+    expect(result.content[0].text).toContain(`**Item ID:** ${VALID_ITEM_ID}`);
+    expect(result.content[0].text).toContain('**Confirmed system keys:** quantity');
+    expect(result.content[0].text).not.toContain('**Item:**');
+    expect(result.content[0].text).not.toContain('undefined');
+    const emit = (client as unknown as { socket: { emit: ReturnType<typeof vi.fn> } }).socket.emit;
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('distinguishes requested keys when the acknowledgement contains only the item id', async () => {
+    const client = buildClient();
+    const emit = (client as unknown as { socket: { emit: ReturnType<typeof vi.fn> } }).socket.emit;
+    emit.mockImplementation((_event, _payload, acknowledge) => {
+      acknowledge({ result: [{ _id: VALID_ITEM_ID }] });
+    });
+
+    const result = await handleUpdateActorItem(
+      { actorId: VALID_ACTOR_ID, itemId: VALID_ITEM_ID, patch: { quantity: 3 } },
+      client,
+    );
+
+    expect(result.content[0].text).toContain('**Requested keys:** quantity');
+    expect(result.content[0].text).toContain(
+      '**Confirmed system keys:** (not returned in acknowledgement)',
+    );
+    expect(result.content[0].text).not.toContain('**Confirmed system keys:** quantity');
+    expect(result.content[0].text).not.toContain('undefined');
+    expect(emit).toHaveBeenCalledTimes(1);
   });
 
   it('deletes an item by id with parentUuid', async () => {

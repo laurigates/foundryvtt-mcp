@@ -35,6 +35,7 @@ import { resolveTransportPlan, type TransportMode } from './transport.js';
 import type {
   ActorAttributeUpdateResult,
   ActorItemCreateSource,
+  ActorItemUpdateResult,
   ActorSearchResult,
   CompendiumSearchResult,
   DerivedActorField,
@@ -58,11 +59,10 @@ import type {
 } from './types.js';
 import { VISIBILITY_LEVELS } from './types.js';
 import {
-  applyDocumentBroadcast,
+  applyDocumentBroadcastWithStatus,
   applyUserActivity,
   type DocumentBroadcast,
   parseDocumentBroadcast,
-  parseDocumentBroadcastBatch,
   parseUserActivity,
 } from './world-cache.js';
 import { searchWorldDocuments, type WorldSearchResults } from './world-search.js';
@@ -337,8 +337,61 @@ export interface ConnectionReport {
  */
 const REST_RETRY_AFTER_MS = 30_000;
 
+/** Native request outcomes; independent of provider or session configuration. */
+export class NativeClientError extends Error {
+  constructor(
+    readonly code:
+      | 'invalid_response'
+      | 'connection_changed'
+      | 'snapshot_busy'
+      | 'outcome_unknown'
+      | 'execution_rejected'
+      | 'partial_failure',
+    message: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+    this.name = 'NativeClientError';
+  }
+}
+
+/** Check collections needed immediately, while allowing optional version-specific fields. */
+function requireWorldCollections(snapshot: unknown): void {
+  if (
+    !isRecord(snapshot) ||
+    !Array.isArray(snapshot.actors) ||
+    !Array.isArray(snapshot.scenes) ||
+    !Array.isArray(snapshot.items)
+  ) {
+    throw new NativeClientError(
+      'invalid_response',
+      'The world snapshot had invalid required collections',
+    );
+  }
+}
+
+/** v14 can defer a world acknowledgement while its snapshot queue is busy. */
+function worldRetryDelay(snapshot: unknown): number | undefined {
+  if (!isRecord(snapshot) || !Object.hasOwn(snapshot, 'retryAfter')) {
+    return undefined;
+  }
+  const delay = snapshot.retryAfter;
+  if (typeof delay !== 'number' || !Number.isFinite(delay) || delay <= 0) {
+    throw new NativeClientError(
+      'invalid_response',
+      'The world response had an invalid retry delay',
+    );
+  }
+  return Math.ceil(delay);
+}
+
+const WORLD_REFRESH_CONFLICT_RETRIES = 3;
+const WORLD_REFRESH_CONFLICT_DELAY_MS = 10;
+
 /** One FoundryVTT `modifyDocument` response, as far as the write path reads it. */
 const DocumentSocketResponseSchema = z.object({
+  type: z.string().optional(),
+  action: z.string().optional(),
   /** Created/updated data objects, or deleted ids, on success. */
   result: z.array(z.unknown()).optional(),
   /** Present when the server rejects the operation. */
@@ -398,8 +451,12 @@ export class FoundryClient {
   private config: FoundryClientConfig;
   private _isConnected = false;
   private worldData: WorldData | null = null;
-  /** Set when the socket drops with a cache still loaded (#217). */
+  /** Set after a connection gap, own write, or unhandled cache change. */
   private worldDataStale = false;
+  /** Orders cache changes against snapshots already in flight. */
+  private worldDataRevision = 0;
+  private readonly pendingSocketRequests = new Set<() => void>();
+  private freshnessRequest: Promise<void> | undefined;
   /**
    * Last observed outcome of a REST request: false once one failed to reach
    * the REST server at all (#217). Unused in Socket.IO mode.
@@ -623,13 +680,11 @@ export class FoundryClient {
     );
 
     // Connect authenticated socket and load world data
-    this.worldData = await this.connectAndLoadWorld(session);
-    this.worldDataStale = false;
-    this._isConnected = true;
+    const worldData = await this.connectAndLoadWorld(session);
     logger.info('Connected to FoundryVTT via Socket.IO', {
-      actors: this.worldData.actors.length,
-      scenes: this.worldData.scenes.length,
-      items: this.worldData.items.length,
+      actors: worldData.actors.length,
+      scenes: worldData.scenes.length,
+      items: worldData.items.length,
     });
 
     if (this.mode === 'dual') {
@@ -775,70 +830,141 @@ export class FoundryClient {
    * Connects Socket.IO with an authenticated session and loads worldData.
    */
   private connectAndLoadWorld(session: string): Promise<WorldData> {
-    // A previous socket must not outlive its replacement (see `detachSocket`).
     this.detachSocket();
-
+    this._isConnected = false;
+    this.markWorldDataStale();
     return new Promise((resolve, reject) => {
-      // Origin + `path`, not the full baseUrl: a routePrefix in the URL would
-      // be read as a Socket.IO namespace (#231).
-      this.socket = io(
+      const socket = io(
         socketOrigin(this.config.baseUrl),
         sessionSocketOptions(session, this.config.socketPath),
       );
-
+      this.socket = socket;
+      let settled = false;
+      let requested = false;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      const timeoutMs = this.config.timeout ?? 15000;
+      const deadline = Date.now() + timeoutMs;
       const cleanup = () => {
-        this.socket?.off('session', onSession);
-        this.socket?.off('connect_error', onConnectError);
+        clearTimeout(timeout);
+        clearTimeout(retryTimer);
+        socket.off('session', onSession);
+        socket.off('connect_error', onConnectError);
+        this.pendingSocketRequests.delete(cancel);
       };
-
-      const timeout = setTimeout(() => {
-        cleanup();
-        this.socket?.disconnect();
-        reject(new Error('Timeout waiting for world data (15s)'));
-      }, 15000);
-
-      const onSession = (data: { userId?: string } | null) => {
-        if (!data?.userId) {
-          clearTimeout(timeout);
-          cleanup();
-          this.socket?.disconnect();
-          return reject(new Error('Authentication failed — session event returned no userId'));
+      const fail = (error: Error) => {
+        if (settled) {
+          return;
         }
-
-        this.socket?.emit('world', (worldData: WorldData) => {
-          clearTimeout(timeout);
-          cleanup();
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+      const cancel = () =>
+        fail(
+          new NativeClientError(
+            'connection_changed',
+            'The connection closed before world data arrived',
+          ),
+        );
+      const timeout = setTimeout(() => {
+        fail(new Error('Timeout waiting for world data'));
+        socket.disconnect();
+      }, timeoutMs);
+      const onSession = (data: { userId?: string } | null) => {
+        if (settled || requested) {
+          return;
+        }
+        if (!data?.userId) {
+          fail(new Error('Authentication failed — session event returned no userId'));
+          socket.disconnect();
+          return;
+        }
+        requested = true;
+        const onWorld = (worldData: WorldData) => {
+          if (settled) {
+            return;
+          }
+          if (this.socket !== socket) {
+            cancel();
+            return;
+          }
+          try {
+            if (Date.now() >= deadline) {
+              fail(new Error('Timeout waiting for world data'));
+              socket.disconnect();
+              return;
+            }
+            const retryAfter = worldRetryDelay(worldData);
+            if (retryAfter !== undefined) {
+              // Keep one original deadline; do not overflow timers for a delay
+              // longer than the remaining request budget.
+              if (retryAfter < deadline - Date.now()) {
+                retryTimer = setTimeout(requestWorld, retryAfter);
+              }
+              return;
+            }
+            requireWorldCollections(worldData);
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error(String(error)));
+            socket.disconnect();
+            return;
+          }
           const parsed = WorldDataSchema.safeParse(worldData);
           if (!parsed.success) {
             logger.warn('WorldData failed schema validation — proceeding with raw data', {
-              issues: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+              issues: parsed.error.issues.map(
+                (issue) => `${issue.path.join('.')}: ${issue.message}`,
+              ),
             });
           }
-          // Keep the snapshot live from here on (#205). Attached only after a
-          // successful handshake so the reject paths have no listener to leak.
-          this.socket?.on('modifyDocument', this.onDocumentBroadcast);
-          // v14 delivers a write that had side effects on this event instead (#232).
-          this.socket?.on('modifyDocumentBatch', this.onDocumentBatchBroadcast);
-          // Presence (#218): `activeUsers` is not a document collection, so it
-          // only moves on this event.
-          this.socket?.on('userActivity', this.onUserActivity);
-          // Liveness (#217): a socket that drops on its own must stop reading
-          // as connected, and one that socket.io reconnects must read as
-          // connected again. Both are removed in `disconnect()`.
-          this.socket?.on('connect', this.onSocketConnect);
-          this.socket?.on('disconnect', this.onSocketDisconnect);
+          // Publish before resolving: broadcasts in the promise-continuation
+          // gap must update this snapshot rather than an older cache.
+          this.worldData = worldData;
+          this.worldDataStale = false;
+          this.worldDataRevision++;
+          this._isConnected = true;
+          settled = true;
+          cleanup();
+          socket.on('modifyDocument', this.onDocumentBroadcast);
+          socket.on('modifyDocumentBatch', this.onDocumentBatchBroadcast);
+          socket.on('userActivity', this.onUserActivity);
+          socket.on('connect', this.onSocketConnect);
+          socket.on('disconnect', this.onSocketDisconnect);
           resolve(worldData);
-        });
+        };
+        const requestWorld = () => {
+          if (settled) {
+            return;
+          }
+          if (this.socket !== socket || !socket.connected) {
+            cancel();
+            return;
+          }
+          if (Date.now() >= deadline) {
+            fail(new Error('Timeout waiting for world data'));
+            socket.disconnect();
+            return;
+          }
+          try {
+            let acknowledged = false;
+            socket.emit('world', (worldData: WorldData) => {
+              if (!acknowledged) {
+                acknowledged = true;
+                onWorld(worldData);
+              }
+            });
+          } catch (error) {
+            fail(error instanceof Error ? error : new Error(String(error)));
+            socket.disconnect();
+          }
+        };
+        requestWorld();
       };
-
-      const onConnectError = (err: Error) => {
-        clearTimeout(timeout);
-        cleanup();
-        reject(new Error(`Socket.IO connection failed: ${err.message}`));
-      };
-
-      this.socket.on('session', onSession);
-      this.socket.on('connect_error', onConnectError);
+      const onConnectError = (error: Error) =>
+        fail(new Error(`Socket.IO connection failed: ${error.message}`));
+      this.pendingSocketRequests.add(cancel);
+      socket.on('session', onSession);
+      socket.on('connect_error', onConnectError);
     });
   }
 
@@ -850,38 +976,52 @@ export class FoundryClient {
    * leaves the cache untouched (and stale) rather than taking the connection down.
    */
   private onDocumentBroadcast = (payload: unknown): void => {
+    if (!this.worldData) {
+      return;
+    }
     const broadcast = parseDocumentBroadcast(payload);
-    if (broadcast) {
-      this.applyBroadcastToCache(broadcast);
+    if (!broadcast) {
+      if (!isRecord(payload) || !payload.error) {
+        this.markWorldDataStale();
+      }
+      return;
     }
+    this.applyBroadcastToCache(broadcast);
   };
 
-  /**
-   * Applies a FoundryVTT v14 `modifyDocumentBatch` broadcast (#232): a write
-   * that had server-side side effects, delivered as `{ results: [...] }` with
-   * one entry per side effect plus the primary change. Entries are applied in
-   * order; like {@link onDocumentBroadcast}, this never throws.
-   */
+  /** v14 batches contain the primary mutation and its server-side effects. */
   private onDocumentBatchBroadcast = (payload: unknown): void => {
-    for (const broadcast of parseDocumentBroadcastBatch(payload)) {
-      this.applyBroadcastToCache(broadcast);
+    if (!this.worldData) {
+      return;
+    }
+    if (!isRecord(payload) || !Array.isArray(payload.results)) {
+      this.markWorldDataStale();
+      return;
+    }
+    for (const response of payload.results) {
+      this.onDocumentBroadcast(response);
     }
   };
 
-  /** Applies one validated broadcast to `worldData`, logging instead of throwing. */
+  /** Unhandled changes make this target's snapshot stale instead of leaking an exception. */
   private applyBroadcastToCache(broadcast: DocumentBroadcast): void {
     if (!this.worldData) {
       return;
     }
-
     try {
-      const applied = applyDocumentBroadcast(this.worldData, broadcast);
-      logger.debug(
-        applied
-          ? `Applied ${broadcast.action} ${broadcast.type} broadcast to cached worldData`
-          : `Ignored ${broadcast.action} ${broadcast.type} broadcast (not cached)`,
-      );
+      const status = applyDocumentBroadcastWithStatus(this.worldData, broadcast);
+      if (status === 'unhandled') {
+        this.markWorldDataStale();
+      } else if (status === 'applied') {
+        this.worldDataRevision++;
+      }
+      logger.debug('Document broadcast processed', {
+        type: broadcast.type,
+        action: broadcast.action,
+        status,
+      });
     } catch (error) {
+      this.markWorldDataStale();
       logger.warn('Failed to apply document broadcast to cached worldData', {
         type: broadcast.type,
         action: broadcast.action,
@@ -914,6 +1054,7 @@ export class FoundryClient {
     }
 
     if (applyUserActivity(this.worldData, activity)) {
+      this.worldDataRevision++;
       logger.debug(
         `User ${activity.userId} is now ${activity.active ? 'active' : 'inactive'} (userActivity)`,
       );
@@ -959,7 +1100,10 @@ export class FoundryClient {
 
   private onSocketDisconnect = (reason?: unknown): void => {
     this._isConnected = false;
-    this.worldDataStale = this.worldData !== null;
+    this.markWorldDataStale();
+    for (const cancel of this.pendingSocketRequests) {
+      cancel();
+    }
     logger.warn('FoundryVTT socket disconnected — cached world data is now stale', {
       reason: typeof reason === 'string' ? reason : undefined,
     });
@@ -974,6 +1118,10 @@ export class FoundryClient {
    * client, so this is reachable in-repo).
    */
   private detachSocket(): void {
+    for (const cancel of this.pendingSocketRequests) {
+      cancel();
+    }
+    this.freshnessRequest = undefined;
     if (!this.socket) {
       return;
     }
@@ -1028,9 +1176,9 @@ export class FoundryClient {
   }
 
   /**
-   * True when the cached snapshot is no longer being kept live by broadcasts —
-   * i.e. the socket dropped after a world load (#217). Reads still answer from
-   * the cache; this flags that the answer is a point-in-time copy.
+   * True when a connection gap or document change requires reconciliation.
+   * Direct synchronous accessors still expose the snapshot; MCP document
+   * requests reconcile it while connected before dispatching their handlers.
    */
   isWorldDataStale(): boolean {
     return this.worldDataStale;
@@ -1048,52 +1196,178 @@ export class FoundryClient {
   // ==========================================================================
 
   /**
-   * Re-emits 'world' on the existing socket to refresh the cached snapshot.
-   *
-   * Registers a one-shot 'world' listener and cleans it up on every exit
-   * path (success, error, timeout) via `socket.off()` so that repeated
-   * refreshes over a long-running session do not leak listener handles.
+   * Requests a fresh snapshot through the world's acknowledgement callback.
+   * v14 retry delays share one deadline; no world broadcast listener is used.
    */
   async refreshWorldData(): Promise<void> {
-    if (!this.socket?.connected) {
+    const socket = this.socket;
+    if (!socket?.connected) {
       throw new Error('Not connected — cannot refresh world data');
     }
-
-    this.worldData = await new Promise<WorldData>((resolve, reject) => {
+    const request = new Promise<void>((resolve, reject) => {
+      let settled = false;
+      let conflicts = 0;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      const timeoutMs = this.config.timeout ?? 15000;
+      const deadline = Date.now() + timeoutMs;
       const cleanup = () => {
-        this.socket?.off('world', onWorld);
+        clearTimeout(timeout);
+        clearTimeout(retryTimer);
+        this.pendingSocketRequests.delete(cancel);
       };
-
-      const timeoutId = setTimeout(() => {
+      const fail = (error: Error) => {
+        if (settled) {
+          return;
+        }
+        settled = true;
         cleanup();
-        reject(new Error('Refresh timeout'));
-      }, this.config.timeout ?? 15000);
-
-      const onWorld = (data: WorldData) => {
-        cleanup();
-        clearTimeout(timeoutId);
+        reject(error);
+      };
+      const cancel = () =>
+        fail(
+          new NativeClientError('connection_changed', 'The connection closed during world refresh'),
+        );
+      const busy = () =>
+        new NativeClientError(
+          'snapshot_busy',
+          'World data kept changing during refresh; retry the read to obtain a current snapshot',
+        );
+      const expire = () => fail(conflicts > 0 ? busy() : new Error('Refresh timeout'));
+      const timeout = setTimeout(expire, timeoutMs);
+      const onWorld = (data: WorldData, revision: number) => {
+        if (settled) {
+          return;
+        }
+        if (this.socket !== socket) {
+          cancel();
+          return;
+        }
         try {
+          if (Date.now() >= deadline) {
+            expire();
+            return;
+          }
+          const retryAfter = worldRetryDelay(data);
+          if (retryAfter !== undefined) {
+            if (retryAfter < deadline - Date.now()) {
+              retryTimer = setTimeout(requestWorld, retryAfter);
+            }
+            return;
+          }
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
+        if (revision !== this.worldDataRevision) {
+          // The snapshot cutoff is unknown. Do not replay broadcasts over it
+          // or publish it as fresh after a newer change was already observed.
+          this.worldDataStale = this.worldData !== null;
+          conflicts++;
+          if (conflicts > WORLD_REFRESH_CONFLICT_RETRIES) {
+            fail(busy());
+          } else if (WORLD_REFRESH_CONFLICT_DELAY_MS < deadline - Date.now()) {
+            retryTimer = setTimeout(requestWorld, WORLD_REFRESH_CONFLICT_DELAY_MS);
+          }
+          return;
+        }
+        let counts: { actors: number; items: number };
+        try {
+          requireWorldCollections(data);
           const parsed = WorldDataSchema.safeParse(data);
           if (!parsed.success) {
             logger.warn('WorldData refresh failed schema validation — proceeding with raw data', {
-              issues: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+              issues: parsed.error.issues.map(
+                (issue) => `${issue.path.join('.')}: ${issue.message}`,
+              ),
             });
           }
-          resolve(data);
-        } catch (err) {
-          reject(err as Error);
+          // Evaluate the required collection shape before publishing anything.
+          counts = { actors: data.actors.length, items: data.items.length };
+          if (this.socket !== socket) {
+            cancel();
+            return;
+          }
+        } catch (error) {
+          if (this.socket === socket && this.worldData !== null) {
+            this.markWorldDataStale();
+          }
+          fail(error instanceof Error ? error : new Error(String(error)));
+          return;
+        }
+        // Publish in the acknowledgement callback, without an await gap in
+        // which a newer broadcast could be applied and then overwritten.
+        this.worldData = data;
+        this.worldDataStale = false;
+        this.worldDataRevision++;
+        settled = true;
+        cleanup();
+        resolve();
+        logger.info('World data refreshed', counts);
+      };
+      this.pendingSocketRequests.add(cancel);
+      const requestWorld = () => {
+        if (settled) {
+          return;
+        }
+        if (this.socket !== socket || !socket.connected) {
+          cancel();
+          return;
+        }
+        if (Date.now() >= deadline) {
+          expire();
+          return;
+        }
+        try {
+          let acknowledged = false;
+          const revision = this.worldDataRevision;
+          socket.emit('world', (data: WorldData) => {
+            if (!acknowledged) {
+              acknowledged = true;
+              onWorld(data, revision);
+            }
+          });
+        } catch (error) {
+          fail(error instanceof Error ? error : new Error(String(error)));
         }
       };
-
-      this.socket?.once('world', onWorld);
-      this.socket?.emit('world');
+      requestWorld();
     });
+    await request;
+  }
 
-    this.worldDataStale = false;
-    logger.info('World data refreshed', {
-      actors: this.worldData.actors.length,
-      items: this.worldData.items.length,
-    });
+  /** Invalidation is also evidence that an in-flight snapshot can be older. */
+  private markWorldDataStale(): void {
+    this.worldDataRevision++;
+    this.worldDataStale = this.worldData !== null;
+  }
+
+  /** Reconcile a stale native cache once before the next MCP operation. */
+  async ensureFreshWorldData(): Promise<void> {
+    if (this.mode === 'rest' || !this.socket?.connected || !this.worldDataStale) {
+      return;
+    }
+    const socket = this.socket;
+    const request = this.freshnessRequest ?? this.refreshWorldData();
+    this.freshnessRequest = request;
+    try {
+      await request;
+      if (this.socket !== socket || !socket.connected) {
+        throw new NativeClientError(
+          'connection_changed',
+          'The connection closed during world refresh',
+        );
+      }
+      if (this.worldDataStale) {
+        throw new NativeClientError(
+          'snapshot_busy',
+          'World data changed after refresh; retry the read to obtain a current snapshot',
+        );
+      }
+    } finally {
+      if (this.freshnessRequest === request) {
+        this.freshnessRequest = undefined;
+      }
+    }
   }
 
   getWorldData(): WorldData | null {
@@ -1377,22 +1651,64 @@ export class FoundryClient {
    * server's response and rejecting on timeout. Mirrors the ack pattern used by
    * the `world` event in {@link connectAndLoadWorld}/{@link refreshWorldData}.
    */
-  private emitWithAck<T>(event: string, payload: unknown): Promise<T> {
+  private emitWithAck<T>(
+    event: string,
+    payload: unknown,
+    onAcknowledged?: (response: T) => void,
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const socket = this.socket;
       if (!socket?.connected) {
         reject(new Error('Socket.IO is not connected'));
         return;
       }
-      const timeoutMs = this.config.timeout || 10000;
-      const timeout = setTimeout(
-        () => reject(new Error(`Timeout waiting for '${event}' response (${timeoutMs}ms)`)),
-        timeoutMs,
-      );
-      socket.emit(event, payload, (response: T) => {
+      let settled = false;
+      const cleanup = () => {
         clearTimeout(timeout);
-        resolve(response);
-      });
+        this.pendingSocketRequests.delete(cancel);
+      };
+      const cancel = () => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        // The socket can remain connected while only its acknowledgement is
+        // lost. A mutation may have applied without a corresponding broadcast.
+        if (this.socket === socket && this.worldData !== null) {
+          this.markWorldDataStale();
+        }
+        reject(
+          new NativeClientError(
+            'outcome_unknown',
+            `Timeout waiting for '${event}' response or connection lost; the operation may have completed`,
+          ),
+        );
+      };
+      const timeout = setTimeout(cancel, this.config.timeout || 10000);
+      this.pendingSocketRequests.add(cancel);
+      try {
+        socket.emit(event, payload, (response: T) => {
+          if (settled) {
+            return;
+          }
+          if (this.socket !== socket) {
+            cancel();
+            return;
+          }
+          try {
+            onAcknowledged?.(response);
+          } catch {
+            cancel();
+            return;
+          }
+          settled = true;
+          cleanup();
+          resolve(response);
+        });
+      } catch (_error) {
+        cancel();
+      }
     });
   }
 
@@ -1419,28 +1735,77 @@ export class FoundryClient {
     type: string,
     action: 'create' | 'update' | 'delete',
     operation: Record<string, unknown>,
+    onAcknowledged?: (response: unknown) => void,
   ): Promise<unknown[]> {
     const request = {
       type,
       action,
       operation: { broadcast: true, pack: null, modifiedTime: Date.now(), ...operation },
     };
+    const socket = this.socket;
+    const observeAcknowledgement = (raw: unknown) => {
+      const parsed = ModifyDocumentAckSchema.safeParse(raw);
+      const entries = parsed.success
+        ? 'results' in parsed.data
+          ? parsed.data.results
+          : [parsed.data]
+        : undefined;
+      // Foundry excludes the requester from mutation broadcasts. Invalidate
+      // inside the acknowledgement callback, before an older world request can
+      // publish its result. Only a pure, confirmed rejection leaves it fresh.
+      if (
+        this.socket === socket &&
+        this.worldData !== null &&
+        (!entries?.some((entry) => entry.error) ||
+          entries.some((entry) => !entry.error && (entry.result?.length ?? 0) > 0))
+      ) {
+        this.markWorldDataStale();
+      }
+      onAcknowledged?.(raw);
+    };
     const ack = ModifyDocumentAckSchema.safeParse(
-      await this.emitWithAck<unknown>('modifyDocument', request),
+      await this.emitWithAck<unknown>('modifyDocument', request, observeAcknowledgement),
     );
     if (!ack.success) {
-      throw new Error(`Unrecognized modifyDocument acknowledgement for ${action} ${type}`);
+      throw new NativeClientError(
+        'outcome_unknown',
+        `Unrecognized modifyDocument acknowledgement for ${action} ${type}; ` +
+          'the operation may have completed',
+      );
     }
     const responses: DocumentSocketResponse[] =
       'results' in ack.data ? ack.data.results : [ack.data];
     const failed = responses.find((response) => response.error);
     if (failed?.error) {
-      throw new Error(
+      throw new NativeClientError(
+        'execution_rejected',
         `FoundryVTT rejected ${action} ${type}: ${failed.error.message || 'unknown error'}`,
       );
     }
-    const primary = responses.find((response) => !response.sideEffect);
-    return primary?.result ?? [];
+    const primary = responses.filter((value) => !value.sideEffect);
+    const response = primary.length === 1 ? primary[0] : undefined;
+    // Public create/update methods return a document or confirmed values. An
+    // empty result cannot substantiate that contract, even if the server used
+    // it for a no-op. Empty delete results remain valid for idempotent deletion.
+    if (
+      !isRecord(response) ||
+      (response.type !== undefined && response.type !== type) ||
+      (response.action !== undefined && response.action !== action) ||
+      (response.error !== undefined && response.error !== null) ||
+      !Array.isArray(response.result) ||
+      (action !== 'delete' && response.result.length === 0) ||
+      !response.result.every((value) =>
+        action === 'delete'
+          ? typeof value === 'string' && value.length > 0
+          : isRecord(value) && typeof value._id === 'string' && value._id.length > 0,
+      )
+    ) {
+      throw new NativeClientError(
+        'outcome_unknown',
+        `Malformed ${action} ${type} acknowledgement; the operation may have completed`,
+      );
+    }
+    return response.result;
   }
 
   // ==========================================================================
@@ -1477,7 +1842,7 @@ export class FoundryClient {
   }
 
   /**
-   * Applies a JSON merge patch to an item owned by an actor.
+   * Applies a Foundry recursive system patch to an item owned by an actor.
    *
    * The `patch` is merged into the item's `system` data (recursively, so nested
    * paths like the D&D 5e v4+ `activities.{id}.consumption.targets` are
@@ -1485,14 +1850,14 @@ export class FoundryClient {
    *
    * @param actorId - 16-char alphanumeric actor document id
    * @param itemId - 16-char alphanumeric item document id
-   * @param patch - shallow/nested JSON merge patch applied to `item.system`
-   * @returns the updated item document
+   * @param patch - shallow/nested Foundry patch applied to `item.system`
+   * @returns the confirmed update delta, which may omit unchanged item fields
    */
   async updateActorItem(
     actorId: string,
     itemId: string,
     patch: Record<string, unknown>,
-  ): Promise<FoundryItem> {
+  ): Promise<ActorItemUpdateResult> {
     this.assertWriteable();
     if (!FOUNDRY_ID_PATTERN.test(actorId)) {
       throw new Error(`Invalid actorId format: ${actorId}`);
@@ -1506,7 +1871,7 @@ export class FoundryClient {
       diff: true,
       recursive: true,
     });
-    return result[0] as FoundryItem;
+    return result[0] as ActorItemUpdateResult;
   }
 
   /**
@@ -1636,23 +2001,111 @@ export class FoundryClient {
       }
     }
 
-    const created = await this.modifyDocument('Combat', 'create', {
-      data: [{ scene: sceneId, active: true }],
-    });
-    const combat = created[0] as { _id?: string } | undefined;
-    const combatId = combat?._id;
-    if (!combatId) {
-      throw new Error('FoundryVTT did not return a Combat id after create');
-    }
+    const socket = this.socket;
+    let combatId: string | undefined;
+    // Observe a validated parent acknowledgement synchronously. A reconnect can
+    // win the public cancellation race before the await below resumes.
+    const recordCombat = (raw: unknown) => {
+      const ack = ModifyDocumentAckSchema.safeParse(raw);
+      if (!ack.success) {
+        return;
+      }
+      const responses = 'results' in ack.data ? ack.data.results : [ack.data];
+      const primary = responses.filter((response) => !response.sideEffect);
+      const response = primary.length === 1 ? primary[0] : undefined;
+      const rawResponses = isRecord(raw) && Array.isArray(raw.results) ? raw.results : [raw];
+      const rawPrimary = rawResponses[responses.findIndex((entry) => !entry.sideEffect)];
+      const combat = response?.result?.length === 1 ? response.result[0] : undefined;
+      if (
+        response?.error ||
+        !isRecord(rawPrimary) ||
+        (rawPrimary.type !== undefined && rawPrimary.type !== 'Combat') ||
+        (rawPrimary.action !== undefined && rawPrimary.action !== 'create') ||
+        !isRecord(combat) ||
+        typeof combat._id !== 'string' ||
+        !FOUNDRY_ID_PATTERN.test(combat._id)
+      ) {
+        return;
+      }
+      combatId = combat._id;
+    };
 
-    if (combatants.length > 0) {
-      await this.modifyDocument('Combatant', 'create', {
-        data: combatants,
-        parentUuid: `Combat.${combatId}`,
-      });
-    }
+    try {
+      await this.modifyDocument(
+        'Combat',
+        'create',
+        { data: [{ scene: sceneId, active: true }] },
+        recordCombat,
+      );
+      if (!combatId) {
+        throw new NativeClientError(
+          'outcome_unknown',
+          'The acknowledgement did not confirm a unique valid Combat id; creation may have completed',
+        );
+      }
 
-    return { combatId, combatantCount: combatants.length };
+      let combatantCount = 0;
+      if (combatants.length > 0) {
+        if (this.socket !== socket || !socket?.connected) {
+          throw new NativeClientError(
+            'outcome_unknown',
+            'The connection changed after Combat creation; combatant creation was not dispatched',
+          );
+        }
+        const createdCombatants = await this.modifyDocument('Combatant', 'create', {
+          data: combatants,
+          parentUuid: `Combat.${combatId}`,
+        });
+        const ids = new Set<string>();
+        for (const combatant of createdCombatants) {
+          if (
+            !isRecord(combatant) ||
+            typeof combatant._id !== 'string' ||
+            !FOUNDRY_ID_PATTERN.test(combatant._id) ||
+            ids.has(combatant._id)
+          ) {
+            throw new NativeClientError(
+              'outcome_unknown',
+              'The combatant acknowledgement did not confirm distinct valid document ids',
+            );
+          }
+          ids.add(combatant._id);
+        }
+        combatantCount = ids.size;
+        if (combatantCount > combatants.length) {
+          throw new NativeClientError(
+            'outcome_unknown',
+            'The combatant acknowledgement contained more documents than requested',
+          );
+        }
+        if (combatantCount < combatants.length) {
+          throw new NativeClientError(
+            'partial_failure',
+            `Only ${combatantCount} of ${combatants.length} combatants were confirmed`,
+          );
+        }
+      }
+      return { combatId, combatantCount };
+    } catch (error) {
+      if (!combatId) {
+        throw error;
+      }
+      const code =
+        error instanceof NativeClientError &&
+        (error.code === 'execution_rejected' || error.code === 'partial_failure')
+          ? 'partial_failure'
+          : 'outcome_unknown';
+      const detail = error instanceof Error ? error.message : 'Unrecognized failure';
+      throw new NativeClientError(
+        code,
+        `Combat.${combatId} was created. ` +
+          (code === 'partial_failure'
+            ? `Encounter setup is incomplete (${combatants.length} combatants requested). `
+            : `The combatant outcome is unknown (${combatants.length} requested). `) +
+          `${detail}. No automatic retry or cleanup was performed; inspect the encounter before continuing.`,
+        { cause: error },
+      );
+    }
   }
 
   // ==========================================================================

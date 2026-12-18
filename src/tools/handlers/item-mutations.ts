@@ -4,7 +4,7 @@
  * WRITE operations — require FOUNDRY_WRITE_ENABLED=true and an active Socket.IO
  * connection (mutations use the core `modifyDocument` protocol). The canonical
  * mutation target is the D&D 5e v4+ activity schema; item `system` patches
- * honour JSON-merge-patch semantics on nested paths such as
+ * use Foundry recursive update semantics on nested paths such as
  * `activities.{id}.consumption.targets`.
  */
 
@@ -73,7 +73,7 @@ _Canonical target: D&D 5e v4+ activity schema._`,
 }
 
 /**
- * Handles applying a JSON merge patch to an item's `system` data. Supports
+ * Handles applying a Foundry recursive patch to an item's `system` data. Supports
  * nested paths (e.g. `activities.{id}.consumption.targets`).
  */
 export async function handleUpdateActorItem(
@@ -98,6 +98,24 @@ export async function handleUpdateActorItem(
 
   return withToolError('update item', async () => {
     const updatedItem = await foundryClient.updateActorItem(actorId, itemId, patch);
+    const itemName = typeof updatedItem.name === 'string' ? updatedItem.name : undefined;
+    const itemType = typeof updatedItem.type === 'string' ? updatedItem.type : undefined;
+    const description = itemName
+      ? `**Item:** ${itemName}${itemType ? ` (${itemType})` : ''}\n`
+      : itemType
+        ? `**Item type:** ${itemType}\n`
+        : '';
+    const confirmedKeys =
+      updatedItem.system &&
+      typeof updatedItem.system === 'object' &&
+      !Array.isArray(updatedItem.system)
+        ? Object.keys(updatedItem.system)
+        : [];
+    for (const key of Object.keys(updatedItem)) {
+      if (key.startsWith('system.')) {
+        confirmedKeys.push(key.slice('system.'.length));
+      }
+    }
 
     return {
       content: [
@@ -105,11 +123,11 @@ export async function handleUpdateActorItem(
           type: 'text',
           text: `⚔️ **Item Updated**
 **Actor:** ${actorId}
-**Item:** ${updatedItem.name} (${updatedItem.type})
-**Item ID:** ${updatedItem._id}
-**Patched keys:** ${Object.keys(patch).join(', ') || '(none)'}
+${description}**Item ID:** ${updatedItem._id}
+**Requested keys:** ${Object.keys(patch).join(', ') || '(none)'}
+**Confirmed system keys:** ${confirmedKeys.join(', ') || '(not returned in acknowledgement)'}
 
-_JSON merge patch applied to item.system. Canonical target: D&D 5e v4+ activity schema (e.g. activities.{id}.consumption.targets)._`,
+_The server acknowledged the update; unchanged fields may be omitted from the response. Canonical target: D&D 5e v4+ activity schema (e.g. activities.{id}.consumption.targets)._`,
         },
       ],
     };

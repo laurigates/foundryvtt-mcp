@@ -624,6 +624,14 @@ export type ActorItemCreateSource =
       item: Partial<FoundryItem>;
     };
 
+/** A confirmed native Item delta may omit unchanged descriptive fields. */
+export interface ActorItemUpdateResult {
+  _id: string;
+  name?: string;
+  type?: string;
+  system?: Record<string, unknown>;
+}
+
 /**
  * A single page to create on a new journal entry.
  *
