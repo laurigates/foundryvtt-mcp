@@ -240,6 +240,14 @@ describe('authenticateFoundry — session cookie on the Socket.IO handshake (#20
     vi.resetAllMocks();
   });
 
+  it('bounds both /join requests, so a silent server cannot hang the login', async () => {
+    await authenticateFoundry('http://localhost:30000', 'abc123DEF456ghij', 'pw');
+
+    const bounded = expect.objectContaining({ timeout: expect.any(Number) });
+    expect(mockAxios.get).toHaveBeenCalledWith(expect.any(String), bounded);
+    expect(mockAxios.post).toHaveBeenCalledWith(expect.any(String), expect.any(Object), bounded);
+  });
+
   it('passes the session as a Cookie header, not only as a query param', async () => {
     const { socket } = buildMockSocket([{ _id: 'resolvedDocId123', name: 'Gamemaster' }]);
     mockIo.mockReturnValue(socket);
