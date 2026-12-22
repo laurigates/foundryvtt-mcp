@@ -1,10 +1,38 @@
 # ADR-010: Mutation API Conventions
 
-**Status**: Proposed (revised 2026-05-13 after multi-model review)
+**Status**: Accepted (2026-12-22), partly implemented: see [Implementation status](#implementation-status-2026-12-22)
 **Date**: 2026-05-12 (v1); revised 2026-05-13 (v2)
-**Confidence**: TBD (awaiting user review before Wave 4 implementation)
 
 **Related issues**: [#142](https://github.com/laurigates/foundryvtt-mcp/issues/142) (actor item CRUD), [#143](https://github.com/laurigates/foundryvtt-mcp/issues/143) (actor attribute update), [#144](https://github.com/laurigates/foundryvtt-mcp/issues/144) (compendium search, read-only)
+
+## Implementation status (2026-12-22)
+
+The mutation tools shipped in #158 and later PRs without all of the conventions
+below. Where the code and the text differ, the code is what runs today; the text
+stays the target for new mutation tools until a later ADR changes it. Read from
+`src/foundry/client.ts` and `src/tools/handlers/`.
+
+| Decision | State | Difference |
+|---|---|---|
+| 1. Per-resource verb-named tools | Shipped | The attribute tool is `update_actor_attributes` (plural). Combat, token and journal tools follow the same pattern. |
+| 2. Patch semantics | Partly | Attribute dot-paths as described. `update_actor_item` patches `item.system` only, not `name`, `img` or `flags`. A compendium source for `create_actor_item` is rejected (#159). |
+| 3. Validation | Differs | HP above max + temp, spell slots above max and exhaustion out of range are **rejected**, not clamped with a warning. Resources and currency are unchecked. The checks are `validateAttributePatch` in `client.ts`; there is no `validators/dnd5e.ts`. |
+| 4. Audit chat message | Not implemented | Permission enforcement by Foundry is as described. |
+| 5. Attribute path allowlist | Not implemented | Any path under `system.` is sent, so a mistyped path is not reported. |
+| 6. Uniform response contract | Not implemented | Tools return Markdown text and raise MCP errors. |
+| 7. `requestId` | Not implemented | Absolute values only, as described. |
+| 8. Per-actor queue, rate cap | Not implemented | Last-write-wins, as described. |
+| 9. Inline items | Partly | Accepted, without the `inline_item_used` warning or `inlineJustification`. |
+
+**Added since: the write opt-in.** Every mutation requires
+`FOUNDRY_WRITE_ENABLED=true` (default `false`) and a connected Socket.IO session;
+`FoundryClient.assertWriteable()` enforces both at call time (#158). `tools/list`
+and the call gate decide from configuration alone (#290): they offer the write
+tools when the opt-in is set and the transport mode includes Socket.IO (`socket`
+or `dual`), whether or not the socket is connected at that moment. The reason for an explicit opt-in: an assistant connected with a GM account can
+otherwise change or delete world data from a read-oriented request, and this
+server has no undo. The gate is global, not per tool; finer control belongs to the
+Foundry user's permissions (Decision 4).
 
 ## Context
 
@@ -47,7 +75,7 @@ Two distinct patch styles, picked per tool to match the natural shape of the cha
 **Rationale**:
 
 - **Attributes are leaf-valued and orthogonal**: bumping HP doesn't logically touch currency. Dot-paths let the caller hit several leaves in one call without spelling out shared parent objects. They also let the post-update response report each path's new value cleanly (acceptance criterion in #143).
-- **Item updates are tree-shaped**: adding a `damage` activity with consumption rules means adding a nested subtree to `item.system.activities.<uuid>`. JSON merge-patch (RFC 7396 semantics — keys merge, `null` deletes, arrays replace) maps directly onto how Foundry's `Document#update` already behaves. Forcing dot-paths here would either drop the LLM into a corner (it can't emit a single dot-path for a whole new object) or force flattening that defeats the point.
+- **Item updates are tree-shaped**: adding a `damage` activity with consumption rules means adding a nested subtree to `item.system.activities.<uuid>`. JSON merge-patch (keys merge and arrays replace as in RFC 7396, but Foundry stores `null` as a value and deletes `key` through a `-=key` entry) maps directly onto how Foundry's `Document#update` already behaves. Forcing dot-paths here would either drop the LLM into a corner (it can't emit a single dot-path for a whole new object) or force flattening that defeats the point.
 - **`update_actor_item` envelope is restricted**: top-level keys are a closed allowlist of `{ name, img, system, flags }` (vs the earlier permissive `Record<string, unknown>`). The Zod schema enforces this. The `system` key still accepts an arbitrary tree — the restriction reduces stray top-level writes (`type`, `_id`, etc.) without heavy schema work over `item.system`.
 - **Full-replace rejected** for both: too easy to wipe unrelated state by accident, and noisy for the LLM to produce.
 - **Mixing styles in one tool rejected**: the parser/validation logic diverges enough that two tools is clearer than one with a mode flag.
@@ -282,5 +310,6 @@ Wave 4 does not ship an undo tool. The structured audit flags (Decision 4) delib
 
 ## Revision history
 
+- **Accepted** (2026-12-22): status changed from Proposed after the tools shipped; added the implementation status and the write opt-in (#335). The decisions are unchanged.
 - **v1** (2026-05-12): initial proposal by ADR drafter.
 - **v2** (2026-05-13): incorporates multi-model review feedback (gemini-3-pro-preview + gpt-5.2). Resolves the four open questions, splits the validation disposition (warn-but-allow for ranges vs hard-fail for shape/path), adds path allowlist (Decision 5), response/error contract (Decision 6), idempotency (Decision 7 — `requestId`, absolute values only), concurrency stance (Decision 8 — last-write-wins, per-actor serialization, soft rate cap), structured audit flags (Decision 4), `update_actor_item` envelope tightening, inline-item guard (Decision 9), audit-failure surfacing into the tool response, and explicit undo foundation note.

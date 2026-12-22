@@ -5,10 +5,12 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { DiagnosticsClient } from '../../../diagnostics/client.js';
-import type { LogEntry, SystemHealth } from '../../../diagnostics/types.js';
+import type { LogEntry, LogSearchParams, SystemHealth } from '../../../diagnostics/types.js';
 import { SystemHealthSchema } from '../../../diagnostics/types.js';
 import type { ConnectionReport, FoundryClient } from '../../../foundry/client.js';
+import { DiagnosticSystem } from '../../../utils/diagnostics.js';
 import {
+  handleDiagnoseErrors,
   handleGetHealthStatus,
   handleGetRecentLogs,
   handleGetSystemHealth,
@@ -201,6 +203,62 @@ describe('handleGetRecentLogs', () => {
     });
   });
 
+  describe('request to the bridge (foundryvtt-local-rest-api#44)', () => {
+    /** Filters like `DiagnosticsAPI.getRecentLogs`: filter first, then the newest `lines`. */
+    function bridgeClient(buffer: LogEntry[]) {
+      const getRecentLogs = vi.fn(async (params: LogSearchParams = {}) => {
+        const { lines = 50, level, since } = params;
+        const logs = buffer
+          .filter((entry) => !level || entry.level === level)
+          .filter((entry) => !since || Date.parse(entry.timestamp) > Date.parse(since))
+          .slice(-lines);
+        return { logs, total: logs.length };
+      });
+      return { client: { getRecentLogs } as unknown as DiagnosticsClient, getRecentLogs };
+    }
+    const at = (secondsAgo: number) => new Date(now - secondsAgo * 1000).toISOString();
+    const buffer = [
+      makeEntry('error', at(400), 'old error'),
+      makeEntry('warn', at(399), 'old warning'),
+      ...Array.from({ length: 100 }, (_, i) => makeEntry('info', at(300 - i), `info ${i}`)),
+    ];
+
+    it('finds an error that is older than the 50 newest entries', async () => {
+      const { client, getRecentLogs } = bridgeClient(buffer);
+      const lines = extractLines(await handleGetRecentLogs({ level: 'error' }, client));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('old error');
+      expect(getRecentLogs).toHaveBeenCalledWith({ lines: 20, level: 'error' });
+    });
+
+    it('searches the whole buffer for several levels, which the bridge cannot filter', async () => {
+      const { client, getRecentLogs } = bridgeClient(buffer);
+      const lines = extractLines(await handleGetRecentLogs({ level: ['error', 'warn'] }, client));
+      expect(lines).toHaveLength(2);
+      expect(getRecentLogs).toHaveBeenCalledWith({ lines: 1000 });
+    });
+
+    it('does not send a level the bridge rejects', async () => {
+      const { client, getRecentLogs } = bridgeClient(buffer);
+      await handleGetRecentLogs({ level: 'debug' }, client);
+      expect(getRecentLogs).toHaveBeenCalledWith({ lines: 1000 });
+    });
+
+    it('returns the newest entries, not the oldest', async () => {
+      const lines = extractLines(await handleGetRecentLogs({ limit: 2 }, mockClient(SAMPLE_LOGS)));
+      expect(lines[0]).toContain('info msg 3');
+      expect(lines[1]).toContain('warn msg 3');
+    });
+
+    it('includes an entry at exactly `since`, which the bridge excludes', async () => {
+      const { client } = bridgeClient(SAMPLE_LOGS);
+      const lines = extractLines(
+        await handleGetRecentLogs({ since: new Date(now - 1000).toISOString() }, client),
+      );
+      expect(lines).toHaveLength(2);
+    });
+  });
+
   describe('empty source', () => {
     it('returns "No log entries found." when source has no logs', async () => {
       const client = mockClient([]);
@@ -242,7 +300,7 @@ function makeHealth(overrides: Record<string, unknown> = {}): SystemHealth {
       },
       connectedClients: 3,
     },
-    logs: { bufferSize: 500, recentErrors: 2, recentWarnings: 5, errorRate: 0.1 },
+    logs: { bufferSize: 500, recentErrors: 2, recentWarnings: 5, errorRate: 0.004 },
     status: 'healthy',
     ...overrides,
   });
@@ -281,7 +339,18 @@ describe('handleGetSystemHealth', () => {
     expect(text).toContain('**Recent Errors:** 2');
     expect(text).toContain('**Recent Warnings:** 5');
     expect(text).toContain('**Buffer:** 500 entries');
-    expect(text).toContain('**Error Rate:** 0.1%');
+    expect(text).toContain('**Error Rate:** 0.4%');
+  });
+
+  it('prints the bridge error-rate fraction as a rounded percentage (#348)', async () => {
+    const logs = {
+      bufferSize: 399,
+      recentErrors: 4,
+      recentWarnings: 0,
+      errorRate: 0.010025062656641603,
+    };
+    const text = getText(await handleGetSystemHealth({}, healthClient(makeHealth({ logs }))));
+    expect(text).toContain('**Error Rate:** 1.0%');
   });
 
   it('renders no "N/A" placeholders for a fully populated payload', async () => {
@@ -343,6 +412,7 @@ describe('handleGetHealthStatus', () => {
       isConnected: () => connected,
       isWorldDataStale: () => stale,
       getConnectionReport: () => report,
+      checkUnansweredRest: vi.fn(),
       getWorldInfo: vi.fn().mockResolvedValue({
         id: 'test-world',
         title: 'Test World',
@@ -399,6 +469,7 @@ describe('handleGetHealthStatus', () => {
     const failingWorld = {
       isConnected: () => false,
       isWorldDataStale: () => false,
+      checkUnansweredRest: vi.fn(),
       getConnectionReport: (): ConnectionReport => ({
         mode: 'socket',
         socket: { used: true, connected: false },
@@ -525,6 +596,32 @@ describe('handleGetHealthStatus', () => {
       );
     });
 
+    it('names the missing GM browser when the bridge is up but Foundry never answered (#338)', async () => {
+      const client = worldClient(
+        true,
+        false,
+        dualReport({
+          configured: true,
+          baseUrl: 'http://bridge:3030',
+          reachable: true,
+          state: 'no-foundry-answer',
+          lastError: 'ECONNABORTED: timeout of 15000ms exceeded',
+        }),
+      );
+      const text = getText(
+        await handleGetHealthStatus({}, client, {
+          getSystemHealth: vi.fn().mockRejectedValue(new Error('timeout')),
+        } as unknown as DiagnosticsClient),
+      );
+
+      expect(client.checkUnansweredRest).toHaveBeenCalled();
+      expect(text).not.toContain('Unreachable');
+      expect(text).toContain(
+        '⚠️ Reachable, but Foundry did not answer through it (http://bridge:3030): ECONNABORTED: timeout of 15000ms exceeded.',
+      );
+      expect(text).toContain('Gamemaster is logged in through a browser');
+    });
+
     it('reports a 4xx as a rejected request, not an unreachable bridge', async () => {
       const text = getText(
         await handleGetHealthStatus(
@@ -625,5 +722,137 @@ describe('handleGetHealthStatus', () => {
       expect(text).toContain('REST only (deprecated)');
       expect(text).toContain('**Socket.IO:** not used');
     });
+  });
+});
+
+describe('handleDiagnoseErrors (#318)', () => {
+  const bridge = { configured: true, baseUrl: 'http://bridge:3030' } as const;
+  const DIAGNOSIS = {
+    timestamp: '2026-12-22T12:00:00.000Z',
+    timeframe: '3600 seconds',
+    summary: {
+      totalErrors: 3,
+      uniqueErrors: 2,
+      categories: { TypeError: 2, 'Network Error': 1 },
+    },
+    recentErrors: [
+      {
+        timestamp: '2026-12-22T11:58:00.000Z',
+        level: 'error' as const,
+        message: 'TypeError: x is undefined',
+        source: 'module' as const,
+      },
+      {
+        timestamp: '2026-12-22T11:59:00.000Z',
+        level: 'error' as const,
+        message: 'Network Error while loading tiles',
+        source: 'foundry' as const,
+      },
+    ],
+    suggestions: [
+      { category: 'TypeError', suggestion: 'Check for undefined variables', priority: 'high' },
+    ],
+    healthScore: 95,
+  };
+
+  function diagnose(
+    report: ConnectionReport,
+    diagnoseErrors: () => Promise<unknown> = async () => DIAGNOSIS,
+    args: { category?: string } = {},
+    stale = false,
+  ) {
+    const client = {
+      isWorldDataStale: () => stale,
+      getConnectionReport: () => report,
+      checkUnansweredRest: vi.fn(),
+    } as unknown as FoundryClient;
+    const spy = vi.fn(diagnoseErrors);
+    const diagnosticsClient = { diagnoseErrors: spy } as unknown as DiagnosticsClient;
+    return handleDiagnoseErrors(args, new DiagnosticSystem(client), client, diagnosticsClient).then(
+      (result) => ({ text: getText(result), spy }),
+    );
+  }
+
+  const healthyDual: ConnectionReport = {
+    mode: 'dual',
+    socket: { used: true, connected: true },
+    rest: { ...bridge, reachable: true, state: 'ok' },
+  };
+
+  it('reports the errors Foundry logged and no connection problem', async () => {
+    const { text, spy } = await diagnose(healthyDual);
+
+    expect(spy).toHaveBeenCalledWith(3600);
+    expect(text).toContain('✅ No problems found');
+    expect(text).toContain('3 error(s), 2 distinct');
+    expect(text).toContain('- TypeError: 2');
+    expect(text).toContain('Network Error while loading tiles');
+    expect(text).toContain('Check for undefined variables (TypeError, high priority)');
+  });
+
+  it('narrows the listing, not the totals, to a category', async () => {
+    const { text } = await diagnose(healthyDual, undefined, { category: 'network' });
+
+    expect(text).toContain('**Category Filter:** network');
+    expect(text).toContain('3 error(s), 2 distinct');
+    expect(text).toContain('Network Error while loading tiles');
+    expect(text).not.toContain('TypeError');
+  });
+
+  it('says when no listed entry matches the category', async () => {
+    const { text } = await diagnose(healthyDual, undefined, { category: 'permission' });
+    expect(text).toContain('None of the latest entries match "permission".');
+  });
+
+  it('names no category when none was given and the bridge lists no entries', async () => {
+    const { text } = await diagnose(healthyDual, async () => ({ ...DIAGNOSIS, recentErrors: [] }));
+    expect(text).toContain('3 error(s), 2 distinct');
+    expect(text).not.toContain('undefined"');
+  });
+
+  it('says the error log was not checked without a bridge, instead of reporting none', async () => {
+    const { text, spy } = await diagnose({
+      mode: 'socket',
+      socket: { used: true, connected: true },
+      rest: { configured: false },
+    });
+
+    expect(spy).not.toHaveBeenCalled();
+    expect(text).toContain('Not checked.');
+    expect(text).toContain('FOUNDRY_REST_URL');
+    expect(text).not.toContain('0 error(s)');
+  });
+
+  it('does not call the connections healthy when the bridge answer was unreadable', async () => {
+    const { text } = await diagnose(healthyDual, async () => {
+      throw new Error('Failed to diagnose errors: summary is required');
+    });
+
+    expect(text).toContain('Not checked. Failed to diagnose errors: summary is required');
+    expect(text).toContain('The bridge sent an answer this server cannot read');
+    expect(text).not.toContain('No problems found');
+  });
+
+  it('reports a failed bridge call in both parts', async () => {
+    const { text } = await diagnose(
+      {
+        ...healthyDual,
+        rest: {
+          ...bridge,
+          reachable: false,
+          state: 'unreachable',
+          lastError: 'connect ECONNREFUSED',
+        },
+      },
+      async () => {
+        throw new Error('Failed to diagnose errors: The REST bridge is unavailable');
+      },
+    );
+
+    expect(text).toContain(
+      '⚠️ **REST bridge:** The bridge server does not answer: connect ECONNREFUSED',
+    );
+    expect(text).toContain('Not checked. Failed to diagnose errors');
+    expect(text).not.toContain('No problems found');
   });
 });

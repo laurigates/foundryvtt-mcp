@@ -31,6 +31,7 @@ import {
   RestShapeError,
 } from './rest-mappers.js';
 import { probeRestModule, RestKeyRejectedError, RestProbeResponseError } from './rest-probe.js';
+import { worldSceneToFoundry } from './scene-metadata.js';
 import { resolveTransportPlan, type TransportMode } from './transport.js';
 import type {
   ActorAttributeUpdateResult,
@@ -176,7 +177,9 @@ function restBodyMessage(error: unknown): string | undefined {
 
 /**
  * What a failed REST request says about the bridge:
- * - `unreachable`: no HTTP response (refused, reset, DNS, client timeout);
+ * - `unreachable`: no HTTP response (refused, reset, DNS, client timeout). A
+ *   timeout can also be a running bridge still waiting for Foundry, which
+ *   `checkUnansweredRest` tells apart as `no-foundry-answer`;
  * - `server-error`: an HTTP 5xx — the bridge answered but could not serve the
  *   request, typically because no GM browser client runs the module and its
  *   socket request timed out;
@@ -184,7 +187,7 @@ function restBodyMessage(error: unknown): string | undefined {
  *   was refused; others may work;
  * - `invalid-response`: a 2xx the MCP cannot read (an incompatible bridge).
  */
-function classifyRestFailure(error: unknown): Exclude<RestState, 'ok'> {
+function classifyRestFailure(error: unknown): Exclude<RestState, 'ok' | 'no-foundry-answer'> {
   const status = restStatusOf(error);
   if (status !== undefined) {
     return status >= 500 ? 'server-error' : 'rejected';
@@ -294,8 +297,18 @@ export interface FoundryClientConfig {
   writeEnabled?: boolean;
 }
 
-/** Outcome of the last REST request; see {@link classifyRestFailure}. */
-export type RestState = 'ok' | 'unreachable' | 'server-error' | 'rejected' | 'invalid-response';
+/**
+ * Outcome of the last REST request; see {@link classifyRestFailure}.
+ * `no-foundry-answer` is set only by `checkUnansweredRest`: the request timed
+ * out, yet the bridge itself answers.
+ */
+export type RestState =
+  | 'ok'
+  | 'unreachable'
+  | 'no-foundry-answer'
+  | 'server-error'
+  | 'rejected'
+  | 'invalid-response';
 
 /** Dual mode: bridge calls skipped until a cooldown ends. */
 export interface RestPause {
@@ -333,6 +346,8 @@ export interface ConnectionReport {
     state?: RestState;
     /** Why the last REST request failed; absent when it succeeded. */
     lastError?: string;
+    /** The last REST request failed because FOUNDRY_API_KEY was refused (HTTP 401/403). */
+    keyRejected?: true;
     /** Dual mode: pauses still running; absent when none. */
     paused?: RestPause[];
   };
@@ -346,6 +361,12 @@ export interface ConnectionReport {
  * the pause every call would wait that long before falling back.
  */
 const REST_RETRY_AFTER_MS = 30_000;
+
+/** How long `checkUnansweredRest` waits for the bridge's own status route. */
+const REST_STATUS_TIMEOUT_MS = 3_000;
+
+/** Error codes axios gives a request that got no answer in time. */
+const TIMEOUT_CODES: ReadonlySet<unknown> = new Set(['ECONNABORTED', 'ETIMEDOUT']);
 
 /**
  * Delays between automatic re-logins after a reconnect came back without a
@@ -503,6 +524,9 @@ export class FoundryClient {
   /** Outcome of the last REST request in any mode; undefined before the first. */
   private restState: RestState | undefined;
   private restLastError: string | undefined;
+  /** The last REST failure was a timeout, so the bridge itself may still be up. */
+  private restTimedOut = false;
+  private restKeyRejected = false;
   /** Dual mode: skip every bridge call until this time (transport failure, probe 5xx). */
   private restRetryAfter = 0;
   private restPauseError: string | undefined;
@@ -642,12 +666,51 @@ export class FoundryClient {
       if (this.restLastError !== undefined && this.restState !== 'ok') {
         report.rest.lastError = this.restLastError;
       }
+      if (this.restKeyRejected && this.restState === 'rejected') {
+        report.rest.keyRejected = true;
+      }
       const paused = this.activeRestPauses();
       if (paused.length > 0) {
         report.rest.paused = paused;
       }
     }
     return report;
+  }
+
+  /**
+   * After a REST request that timed out, asks the bridge's own `/api/status`
+   * whether the bridge is up (#338). The bridge answers that route itself, but
+   * holds every other request until a GM browser client replies, so a timeout
+   * alone reads the same with the bridge down and with no GM logged in. When
+   * it answers, the state becomes `no-foundry-answer`; the original error and
+   * any pause stay. Does nothing after any other outcome.
+   *
+   * The check bypasses the recording REST client: it is not the request being
+   * explained, and one that finishes meanwhile must keep its own outcome.
+   */
+  async checkUnansweredRest(): Promise<void> {
+    if (this.restBaseUrl === undefined || !this.hasUnansweredRest()) {
+      return;
+    }
+    try {
+      await axios.get('/api/status', {
+        baseURL: this.restBaseUrl,
+        timeout: REST_STATUS_TIMEOUT_MS,
+        validateStatus: () => true,
+      });
+    } catch {
+      return;
+    }
+    if (this.hasUnansweredRest()) {
+      this.restLinkLive = true;
+      this.restState = 'no-foundry-answer';
+      this.restTimedOut = false;
+    }
+  }
+
+  /** True while the last recorded REST outcome is a timeout. */
+  private hasUnansweredRest(): boolean {
+    return this.restState === 'unreachable' && this.restTimedOut;
   }
 
   /** Pauses still running, whole bridge first. */
@@ -801,6 +864,10 @@ export class FoundryClient {
     const state = classifyRestFailure(error);
     this.restState = state;
     this.restLastError = restErrorSummary(error);
+    const status = restStatusOf(error);
+    this.restKeyRejected = status === 401 || status === 403;
+    this.restTimedOut =
+      state === 'unreachable' && TIMEOUT_CODES.has(describeRestFailure(error).code);
     return state;
   }
 
@@ -1763,13 +1830,15 @@ export class FoundryClient {
    * @param actorId - 16-char alphanumeric actor document id
    * @param itemId - 16-char alphanumeric item document id
    * @param patch - shallow/nested JSON merge patch applied to `item.system`
-   * @returns the updated item document
+   * @returns the item's id, with its name and type when the snapshot holds the
+   *   item: Foundry answers an update with the changed fields only. `changed` is
+   *   false when it listed no document: nothing differed, or a hook refused it.
    */
   async updateActorItem(
     actorId: string,
     itemId: string,
     patch: Record<string, unknown>,
-  ): Promise<FoundryItem> {
+  ): Promise<{ changed: boolean; name?: string; type?: string }> {
     this.assertWriteable();
     if (!FOUNDRY_ID_PATTERN.test(actorId)) {
       throw new Error(`Invalid actorId format: ${actorId}`);
@@ -1783,7 +1852,11 @@ export class FoundryClient {
       diff: true,
       recursive: true,
     });
-    return result[0] as FoundryItem;
+    const item = this.worldData?.actors
+      .find((actor) => actor._id === actorId)
+      ?.items?.find((owned) => owned._id === itemId);
+    const changed = result.length > 0;
+    return item ? { changed, name: item.name, type: item.type } : { changed };
   }
 
   /**
@@ -2652,6 +2725,11 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
     }
   }
 
+  const abilities = Object.values(mappedAbilities ?? {});
+  if (abilities.length > 0 && abilities.every((ability) => ability.save === undefined)) {
+    derivedUnavailable.push('saves');
+  }
+
   if (a.type === 'npc' && typeof details.cr === 'number') {
     actor.cr = details.cr;
     const stored = extractNested(sys, 'attributes', 'prof');
@@ -2677,47 +2755,6 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
   }
 
   return actor;
-}
-
-/**
- * Scene lighting from the source document: under `environment` in v13 and v14,
- * at the top level in older builds (#344). `darkness` is left out when the
- * scene has neither, so the caller can say so.
- */
-function sceneLighting(s: WorldScene): Pick<FoundryScene, 'globalLight' | 'darkness'> {
-  const environment = isRecord(s.environment) ? s.environment : {};
-  const enabled = extractNested(environment, 'globalLight', 'enabled');
-  const lighting: Pick<FoundryScene, 'globalLight' | 'darkness'> = {
-    globalLight: typeof enabled === 'boolean' ? enabled : s.globalLight === true,
-  };
-  const darkness = environment.darknessLevel ?? s.darkness;
-  if (typeof darkness === 'number') {
-    lighting.darkness = darkness;
-  }
-  return lighting;
-}
-
-function worldSceneToFoundry(s: WorldScene): FoundryScene {
-  const scene: FoundryScene = {
-    _id: s._id,
-    name: s.name,
-    active: s.active,
-    navigation: s.navigation,
-    width: s.width,
-    height: s.height,
-    padding: s.padding,
-    shiftX: 0,
-    shiftY: 0,
-    ...sceneLighting(s),
-  };
-  if (s.img) {
-    scene.img = s.img;
-  }
-  const desc = (s.flags as Record<string, unknown>)?.description;
-  if (typeof desc === 'string') {
-    scene.description = desc;
-  }
-  return scene;
 }
 
 /**
@@ -2872,6 +2909,9 @@ export function overlayDerivedValues(base: FoundryActor, prepared: FoundryActor)
       abilities[key] = typeof save === 'number' ? { ...ability, save } : ability;
     }
     actor.abilities = abilities;
+    if (Object.values(abilities).some((ability) => ability.save !== undefined)) {
+      unavailable = unavailable.filter((field) => field !== 'saves');
+    }
   }
 
   if (unavailable.length > 0) {

@@ -1209,7 +1209,7 @@ describe('FoundryClient', () => {
         expect(actor.derivedUnavailable).toContain('hpMax');
       });
 
-      it('leaves derivedUnavailable unset when every displayed value is present', async () => {
+      it('labels only the save totals when AC and max HP are present (#338)', async () => {
         const raw = sourceCharacter();
         raw.system.attributes = {
           ac: { value: 15, flat: null, calc: 'default', formula: '' },
@@ -1220,6 +1220,21 @@ describe('FoundryClient', () => {
 
         expect(actor.ac).toEqual({ value: 15 });
         expect(actor.hp?.max).toBe(79);
+        expect(actor.derivedUnavailable).toEqual(['saves']);
+      });
+
+      it('leaves derivedUnavailable unset when the source data carries the saves too', async () => {
+        const raw = sourceCharacter();
+        raw.system.attributes = {
+          ac: { value: 15, flat: null, calc: 'default', formula: '' },
+          hp: { value: 51, max: 79, temp: 0 },
+        } as typeof raw.system.attributes;
+        raw.system.abilities = {
+          str: { value: 18, save: 7 },
+        } as unknown as typeof raw.system.abilities;
+
+        const actor = await mapActor(raw);
+
         expect(actor.derivedUnavailable).toBeUndefined();
       });
 
@@ -1294,7 +1309,7 @@ describe('FoundryClient', () => {
           str: { value: 19, mod: 4 },
           int: { value: 5, mod: -3 },
         });
-        expect(actor.derivedUnavailable).toBeUndefined();
+        expect(actor.derivedUnavailable).toEqual(['saves']);
       });
     });
 

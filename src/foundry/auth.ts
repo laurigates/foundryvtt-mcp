@@ -78,15 +78,24 @@ async function getSessionCookie(baseUrl: string): Promise<string> {
   if (!cookies) {
     throw new Error('No session cookie returned from /join');
   }
-
-  const cookieString = Array.isArray(cookies) ? cookies.join(' ') : cookies;
-  const match = cookieString.match(/session=([^;]+)/);
-  if (!match?.[1]) {
+  const session = readSessionCookie(cookies);
+  if (!session) {
     throw new Error('Could not extract session cookie from response');
   }
 
   logger.debug('Session cookie obtained');
-  return match[1];
+  return session;
+}
+
+function readSessionCookie(cookies: string | string[] | undefined): string | undefined {
+  const headers = typeof cookies === 'string' ? [cookies] : (cookies ?? []);
+  for (const header of [...headers].reverse()) {
+    const session = header.match(/^session=([^;]+)/)?.[1];
+    if (session) {
+      return session;
+    }
+  }
+  return undefined;
 }
 
 /**
@@ -246,5 +255,7 @@ export async function authenticateFoundry(
   }
 
   logger.info('FoundryVTT authentication successful', { userId });
-  return { session, userId };
+  // Foundry 14.371 rotates the anonymous cookie on successful login.
+  // Keep the original only when the server retained it.
+  return { session: readSessionCookie(joinRes.headers?.['set-cookie']) ?? session, userId };
 }

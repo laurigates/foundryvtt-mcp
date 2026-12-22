@@ -41,7 +41,7 @@ Fallbacks after a failed bridge call are not shown.
 | `generate_npc` | local | local | local |
 | `generate_loot` | local | local | local |
 | `lookup_rule` | local | local | local |
-| `diagnose_errors` | local | local | local |
+| `diagnose_errors` | socket (no logs) | socket + rest (logs) | rest |
 | `get_health_status` | socket (no system-health) | socket + rest (system-health) | rest |
 | `get_combat_state` | socket | socket | hidden |
 | `get_chat_messages` | socket | socket | hidden |
@@ -77,7 +77,7 @@ Fallbacks after a failed bridge call are not shown.
 | `get_actor_details` | Read HP, AC, abilities and level (CR for NPCs) for a known actor ID. In dual mode it adds prepared AC, max HP and a **Saving Throws** line from the bridge. | Not a complete biography or owned-inventory listing. In Socket.IO mode, non-flat AC, character max HP and save totals print as unavailable ([ADR-012](../adrs/0012-derived-values-from-source-data.md)). |
 | `search_items` | Find world-level items by name/type. | Not actor-owned items or packs; the rarity filter applies only in the deprecated REST-only mode. |
 | `search_compendium` | Search enabled compendium packs with filters and cursors. | **Needs the REST bridge** (dual or REST-only mode); hidden in Socket.IO mode. Read-only. Blocked on the bridge's missing compendium route (see above). |
-| `get_scene_info` | Read current or specified scene's metadata. | Does not report walls, token coordinates or grid details; does not switch/edit scenes. |
+| `get_scene_info` | Read the current scene or inspect a scene by ID, including its dimensions, background path (initial level on Foundry v14) and grid settings when present. | Does not fetch the image, report walls or token coordinates, or switch/edit scenes. |
 | `search_journals` | Match journal **names**, page **names** and page **text** (case-insensitive substring); returns matching entries and their IDs. | Substring matching only (no ranking, no HTML stripping of the matched text); use `get_journal` for page excerpts. |
 | `get_journal` | Return text excerpts of a journal's pages. | HTML stripped; up to 500 characters per page. |
 | `get_users` | Read users and online presence from world data. | Relies on available world state. |
@@ -93,8 +93,8 @@ Fallbacks after a failed bridge call are not shown.
 | `get_recent_logs` | Read and filter recent Foundry logs. | Needs the REST bridge. |
 | `search_logs` | Search logs and show matching entries. | Needs the REST bridge. |
 | `get_system_health` | Fetch backend health/version/module and memory information. | Needs the REST bridge; not full CPU/disk monitoring. |
-| `diagnose_errors` | Format a diagnosis summary. | **Stub**: fixed response, not an actual investigation. |
-| `get_health_status` | Summarize the transport mode, the Socket.IO state, the bridge state (reachable, unreachable, answering with errors, rejected or unusable response, with the last error and running pauses), the world, and the bridge's system health. | System health needs the bridge; can warn about a stale world snapshot. |
+| `diagnose_errors` | List problems with the Socket.IO connection, the world snapshot and the bridge, with suggestions, then the errors Foundry logged in the last hour. | The Foundry error part needs the REST bridge and says "Not checked" without it. |
+| `get_health_status` | Summarize the transport mode, the Socket.IO state, the bridge state (reachable, unreachable, up without an answer from Foundry, answering with errors, rejected or unusable response, with the last error and running pauses), the world, and the bridge's system health. | System health needs the bridge; can warn about a stale world snapshot. |
 
 ## Mutating tools (11)
 
@@ -104,7 +104,7 @@ The following tools **are implemented and routed**. Every write is gated by `FOU
 | --- | --- | --- |
 | `update_actor_attributes` | Set absolute dot-path values under `actor.system` (HP, currency, slots, etc.). | Not a general-purpose Actor editor or relative damage/healing operation; some game-stat bounds are validated. |
 | `create_actor_item` | Create an inline Item embedded in an existing Actor. | `source.type=compendium` is **rejected at runtime** despite appearing in the input schema. |
-| `update_actor_item` | JSON-merge-patch the `system` data of an owned item. | Needs actor ID and embedded item ID; arrays replace, `null` removes fields. |
+| `update_actor_item` | JSON-merge-patch the `system` data of an owned item. | Needs actor ID and embedded item ID; arrays replace; `null` is stored, and a `-=key` entry removes `key`. |
 | `delete_actor_item` | Delete an item owned by an Actor. | **Destructive; no built-in undo.** Confirm exact IDs before use. |
 | `create_journal_entry` | Create a JournalEntry with one or more text pages. | Optional folder and visibility; defaults to GM-only. No corresponding existing-journal edit/delete tool. |
 | `start_combat` | Create Combat and add combatants from chosen/current scene tokens. | Does **not** check for an existing encounter, so can create a second combat. |
@@ -118,21 +118,21 @@ The following tools **are implemented and routed**. Every write is gated by `FOU
 
 ## MCP resources (9)
 
-All nine resources are listed in every mode. The source columns are copied from `RESOURCE_MATRIX` in `src/tools/__tests__/capability-matrix.test.ts`, which observes them by reading each resource through a `FoundryClient` with Socket.IO and the bridge mocked. `socket` means the answer comes from the world snapshot, `rest GET <route>` that the bridge was asked for that route, and `none` that neither answered: the resource returns an empty list or an unavailable message.
+`resources/list` leaves out the resources a mode has no source for (`hidden`), and a direct read is rejected with the reason. The source columns are copied from `RESOURCE_MATRIX` in `src/tools/__tests__/capability-matrix.test.ts`, which observes them by reading each resource through a `FoundryClient` with Socket.IO and the bridge mocked. `socket` means the answer comes from the world snapshot, `rest GET <route>` that the bridge was asked for that route.
 
 | Resource URI | Contents | `socket` | `dual` | `rest` (deprecated) |
 | --- | --- | --- | --- | --- |
 | `foundry://actors` | First 100 actor summaries, IDs and total count. | socket | socket + rest GET /api/actors | rest GET /api/actors |
 | `foundry://items` | First 100 world item summaries, IDs and total count. | socket | socket | rest GET /api/items |
-| `foundry://scenes` | Scene IDs, names, active state. | socket | socket | none |
+| `foundry://scenes` | Scene IDs, names, active state. | socket | socket | hidden |
 | `foundry://scenes/current` | Current scene details or no-active-scene message. | socket | socket | rest GET /api/scenes/current |
-| `foundry://journals` | Journal IDs, names and page counts. | socket | socket | none |
-| `foundry://users` | Users and activity. | socket | socket | none |
-| `foundry://combat` | Active combat with combatants sorted by initiative. | socket | socket | none |
+| `foundry://journals` | Journal IDs, names and page counts. | socket | socket | hidden |
+| `foundry://users` | Users and activity. | socket | socket | hidden |
+| `foundry://combat` | Active combat with combatants sorted by initiative. | socket | socket | hidden |
 | `foundry://world/settings` | World/system metadata. | socket | socket | rest GET /api/world |
-| `foundry://system/diagnostics` | Bridge diagnostics or unavailable notice. | none | rest GET /api/diagnostics/health | rest GET /api/diagnostics/health |
+| `foundry://system/diagnostics` | Bridge diagnostics or unavailable notice. | hidden | rest GET /api/diagnostics/health | rest GET /api/diagnostics/health |
 
-REST-only mode lists the scenes, journals, users and combat resources and then returns empty data (#333). The bridge routes `/api/scenes/current` correctly (a60decf on the module's `feat/v14-port`; on its `main` since its PR #3), so `foundry://scenes/current` in REST-only mode is not affected by laurigates/foundryvtt-local-rest-api#6, whose scenes item is stale.
+The bridge routes `/api/scenes/current` correctly (a60decf on the module's `feat/v14-port`; on its `main` since its PR #3), so `foundry://scenes/current` in REST-only mode is not affected by laurigates/foundryvtt-local-rest-api#6, whose scenes item is stale.
 
 ## Fields one transport reports and the other does not
 
@@ -177,6 +177,6 @@ Three tests fail when the difference between the modes changes, and each failure
 - Implemented tool handlers: [`src/tools/handlers/`](../../src/tools/handlers)
 - Reads, fallback, write gating and socket mutations: [`src/foundry/client.ts`](../../src/foundry/client.ts)
 - Bridge response mapping: [`src/foundry/rest-mappers.ts`](../../src/foundry/rest-mappers.ts)
-- Resource names: [`src/tools/resources.ts`](../../src/tools/resources.ts)
+- Resource names and availability gate: [`src/tools/resources.ts`](../../src/tools/resources.ts)
 - Resource payloads and truncation: [`src/tools/handlers/resources.ts`](../../src/tools/handlers/resources.ts)
 - Environment variables: [`src/config/index.ts`](../../src/config/index.ts)
