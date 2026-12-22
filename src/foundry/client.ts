@@ -2377,8 +2377,11 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
 
   if (a.type === 'npc' && typeof details.cr === 'number') {
     actor.cr = details.cr;
-    // Exact from CR alone; an NPC that also has class levels is left out.
-    if (!a.items?.some((item) => item.type === 'class')) {
+    const stored = extractNested(sys, 'attributes', 'prof');
+    if (typeof stored === 'number') {
+      actor.attributes = { prof: stored };
+    } else if (!a.items?.some((item) => item.type === 'class')) {
+      // Exact from CR alone; an NPC that also has class levels is left out.
       actor.attributes = { prof: proficiencyBonus(Math.max(details.cr, 1)) };
     }
   }

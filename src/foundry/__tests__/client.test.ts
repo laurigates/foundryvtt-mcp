@@ -1334,6 +1334,17 @@ describe('FoundryClient', () => {
         expect(actor.attributes).toEqual({ prof });
       });
 
+      it('keeps a source-provided proficiency bonus of an NPC', async () => {
+        const actor = await mapActor({
+          _id: 'actor0000000000n',
+          name: 'NPC',
+          type: 'npc',
+          system: { details: { cr: 1 }, attributes: { prof: 5 } },
+        });
+
+        expect(actor.attributes).toEqual({ prof: 5 });
+      });
+
       it('reports CR, not a level, for an NPC', async () => {
         const npc = {
           _id: 'actor0000000000n',
