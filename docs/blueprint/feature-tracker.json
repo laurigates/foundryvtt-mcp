@@ -105,8 +105,9 @@
       "id": "FR-015",
       "name": "Rule lookup",
       "prd": "PRD-001",
-      "status": "complete",
-      "priority": "low"
+      "status": "partial",
+      "priority": "low",
+      "note": "lookup_rule is a placeholder, not a rules database"
     },
     {
       "id": "FR-016",
@@ -126,9 +127,9 @@
       "id": "FR-018",
       "name": "Combat management (start/end, advance initiative)",
       "prd": "PRD-001",
-      "status": "partial",
+      "status": "complete",
       "priority": "high",
-      "note": "3/4 tools shipped (next_turn, end_combat, set_initiative); start_combat deferred (#172), skipDefeated refinement (#173)"
+      "note": "next_turn (with skipDefeated, #173), end_combat, set_initiative and start_combat (#172) shipped"
     },
     {
       "id": "FR-019",
@@ -157,8 +158,9 @@
       "id": "FR-022",
       "name": "Journal creation and editing",
       "prd": "PRD-001",
-      "status": "planned",
-      "priority": "low"
+      "status": "partial",
+      "priority": "low",
+      "note": "create_journal_entry shipped; no tool updates an existing entry or page"
     },
     {
       "id": "FR-023",
@@ -178,8 +180,8 @@
   "summary": {
     "total": 24,
     "complete": 18,
-    "partial": 1,
-    "planned": 5,
+    "partial": 3,
+    "planned": 3,
     "completion_percentage": 75.0
   }
 }

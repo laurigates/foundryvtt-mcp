@@ -187,6 +187,18 @@ describe.skipIf(missing.length > 0)(title, () => {
     expect(lines, parityMessage(lines)).toEqual([]);
   });
 
+  it('dual mode searches compendium packs through the bridge', async () => {
+    // Both clients end at GET /api/compendium/search, so this checks that dual
+    // mode routes there and that the live response maps; it is not a comparison
+    // of two sources. dnd5e worlds ship packs that contain a "sword".
+    const params = { query: 'sword', limit: 5 };
+    const viaDual = await dual.searchCompendium(params);
+    expect(viaDual.restAvailable, viaDual.unavailableReason).not.toBe(false);
+    expect(viaDual.results.length).toBeGreaterThan(0);
+    expect(viaDual.results.length).toBeLessThanOrEqual(params.limit);
+    expect(viaDual).toEqual(await rest.searchCompendium(params));
+  });
+
   it('agrees on world info and reports exactly the KNOWN_GAPS world fields on one side', async () => {
     const worldData = dual.getWorldData();
     expect(worldData).not.toBeNull();

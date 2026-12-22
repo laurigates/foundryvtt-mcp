@@ -1,5 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "The preset writes and bumps GitHub Action pins as a commit SHA with a version comment. laurigates/.github is ignored so its reusable workflows stay on @main.",
+  "extends": ["helpers:pinGitHubActionDigests"],
+  "ignoreDeps": ["laurigates/.github"],
   "customManagers": [
     {
       "customType": "regex",
