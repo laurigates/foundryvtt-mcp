@@ -750,6 +750,16 @@ describe('handleDiagnoseErrors (#318)', () => {
     expect(text).not.toContain('0 error(s)');
   });
 
+  it('does not call the connections healthy when the bridge answer was unreadable', async () => {
+    const { text } = await diagnose(healthyDual, async () => {
+      throw new Error('Failed to diagnose errors: summary is required');
+    });
+
+    expect(text).toContain('Not checked. Failed to diagnose errors: summary is required');
+    expect(text).toContain('The bridge sent an answer this server cannot read');
+    expect(text).not.toContain('No problems found');
+  });
+
   it('reports a failed bridge call in both parts', async () => {
     const { text } = await diagnose(
       {

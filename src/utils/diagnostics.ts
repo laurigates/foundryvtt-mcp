@@ -6,7 +6,7 @@
  * Foundry is the bridge's error analysis (`DiagnosticsClient.diagnoseErrors`).
  */
 
-import type { ConnectionReport, FoundryClient } from '../foundry/client.js';
+import type { ConnectionReport, FoundryClient, RestPause } from '../foundry/client.js';
 
 const REPO_DOCS = 'https://github.com/laurigates/foundryvtt-mcp/blob/main';
 const CONNECTION_DOCS = `${REPO_DOCS}/TROUBLESHOOTING.md#connection-issues`;
@@ -34,8 +34,14 @@ export interface DiagnosticFinding {
 export class DiagnosticSystem {
   constructor(private readonly foundryClient: FoundryClient) {}
 
-  /** Every problem found, Socket.IO first. Empty when there is none. */
-  async diagnoseConnections(): Promise<DiagnosticFinding[]> {
+  /**
+   * Every problem found, Socket.IO first. Empty when there is none.
+   *
+   * `unreadableAnswer` is the error of a bridge call the caller made just
+   * before. The client counts a call as a success once HTTP does, so an answer
+   * of the wrong shape is known only to the caller that parsed it.
+   */
+  async diagnoseConnections(unreadableAnswer?: string): Promise<DiagnosticFinding[]> {
     await this.foundryClient.checkUnansweredRest();
     const report = this.foundryClient.getConnectionReport();
     const findings: DiagnosticFinding[] = [];
@@ -61,12 +67,54 @@ export class DiagnosticSystem {
         suggestions: ['Run `refresh_world_data` once Socket.IO is connected'],
       });
     }
+    const paused = pausedCapabilities(report);
     const bridge = diagnoseBridge(report);
     if (bridge) {
       findings.push(bridge);
+    } else if (unreadableAnswer !== undefined && !paused) {
+      const rest = {
+        ...report.rest,
+        state: 'invalid-response',
+        lastError: unreadableAnswer,
+      } as const;
+      const unreadable = diagnoseBridge({ ...report, rest });
+      if (unreadable) {
+        findings.push(unreadable);
+      }
+    }
+    if (paused) {
+      findings.push(paused);
     }
     return findings;
   }
+}
+
+/** One pause, as `actor-derived for 30 s (HTTP 500: ...)`. */
+export function formatRestPause(pause: RestPause): string {
+  const scope = pause.scope === 'bridge' ? 'all bridge calls' : pause.scope;
+  return `${scope} for ${pause.retryInSeconds} s (${pause.error})`;
+}
+
+/**
+ * The capabilities that skip the bridge for now. The last request may have
+ * succeeded for another capability, so the bridge state alone hides them. A
+ * pause of the whole bridge always comes with a failed last request, which
+ * `diagnoseBridge` reports.
+ */
+function pausedCapabilities({ rest }: ConnectionReport): DiagnosticFinding | undefined {
+  const paused = (rest.paused ?? []).filter((pause) => pause.scope !== 'bridge');
+  if (paused.length === 0) {
+    return undefined;
+  }
+  return {
+    area: 'REST bridge',
+    severity: 'warning',
+    problem: `Paused after a server error: ${paused.map(formatRestPause).join('; ')}`,
+    suggestions: [
+      'Keep a Gamemaster logged in through a browser: the module answers from that client',
+    ],
+    documentationUrl: BRIDGE_DOCS,
+  };
 }
 
 /** The bridge finding for the last REST request, or undefined when it needs none. */

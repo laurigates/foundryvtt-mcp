@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ConnectionReport, FoundryClient } from '../../foundry/client.js';
 import { DiagnosticSystem } from '../diagnostics.js';
 
-function diagnose(report: ConnectionReport, stale = false) {
+function diagnose(report: ConnectionReport, stale = false, unreadableAnswer?: string) {
   const client = {
     isWorldDataStale: () => stale,
     getConnectionReport: () => report,
@@ -11,7 +11,7 @@ function diagnose(report: ConnectionReport, stale = false) {
     testConnection: vi.fn(),
   };
   const system = new DiagnosticSystem(client as unknown as FoundryClient);
-  return system.diagnoseConnections().then((findings) => ({ findings, client }));
+  return system.diagnoseConnections(unreadableAnswer).then((findings) => ({ findings, client }));
 }
 
 function dual(rest: Partial<ConnectionReport['rest']>, connected = true): ConnectionReport {
@@ -83,6 +83,31 @@ describe('DiagnosticSystem.diagnoseConnections', () => {
     const { findings } = await diagnose(dual({ state, reachable: true }));
     expect(findings[0]?.suggestions.join(' ')).toMatch(suggestion);
     expect(findings[0]?.documentationUrl).toMatch(/#optional-rest-bridge-augment$/);
+  });
+
+  const actorPause = {
+    scope: 'actor-derived',
+    error: 'HTTP 500: Failed to communicate with FoundryVTT server',
+    retryInSeconds: 25,
+  } as const;
+
+  it('reports a paused capability although the last request succeeded', async () => {
+    const { findings } = await diagnose(dual({ state: 'ok', paused: [actorPause] }));
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.problem).toContain('actor-derived for 25 s (HTTP 500');
+  });
+
+  it('does not repeat a pause of the whole bridge next to its cause', async () => {
+    const pause = { scope: 'bridge', error: 'connect ECONNREFUSED', retryInSeconds: 30 } as const;
+    const { findings } = await diagnose(dual({ state: 'unreachable', paused: [pause] }));
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.problem).toContain('does not answer');
+  });
+
+  it('reports an answer that only its caller found unreadable', async () => {
+    const { findings } = await diagnose(dual({ state: 'ok' }), false, 'summary: Required');
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.problem).toMatch(/cannot read: summary: Required/);
   });
 
   it('is an error in REST-only mode, where nothing works without the bridge', async () => {

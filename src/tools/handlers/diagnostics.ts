@@ -9,7 +9,11 @@ import type { DiagnosticsClient } from '../../diagnostics/client.js';
 import type { LogEntry } from '../../diagnostics/types.js';
 import { LogEntrySchema } from '../../diagnostics/types.js';
 import type { ConnectionReport, FoundryClient } from '../../foundry/client.js';
-import type { DiagnosticFinding, DiagnosticSystem } from '../../utils/diagnostics.js';
+import {
+  type DiagnosticFinding,
+  type DiagnosticSystem,
+  formatRestPause,
+} from '../../utils/diagnostics.js';
 import { withToolError } from './utils.js';
 
 /** Valid log levels recognized by the tool schema */
@@ -349,12 +353,14 @@ export async function handleDiagnoseErrors(
 
   return withToolError('diagnose errors', async () => {
     let foundryErrors: string;
+    let bridgeError: string | undefined;
     if (foundryClient.getConnectionReport().rest.configured) {
       try {
         const diagnosis = await diagnosticsClient.diagnoseErrors(DIAGNOSIS_TIMEFRAME_SECONDS);
         foundryErrors = formatErrorAnalysis(diagnosis, category);
       } catch (error) {
-        foundryErrors = `Not checked. ${error instanceof Error ? error.message : 'The REST bridge did not answer'}`;
+        bridgeError = error instanceof Error ? error.message : 'The REST bridge did not answer';
+        foundryErrors = `Not checked. ${bridgeError}`;
       }
     } else {
       foundryErrors =
@@ -362,7 +368,7 @@ export async function handleDiagnoseErrors(
     }
 
     // After the request above, so the bridge finding reflects it.
-    const findings = await diagnosticSystem.diagnoseConnections();
+    const findings = await diagnosticSystem.diagnoseConnections(bridgeError);
 
     return {
       content: [
@@ -450,11 +456,7 @@ function formatConnectionReport(report: ConnectionReport): string {
   ];
   const paused = report.rest.paused ?? [];
   if (paused.length > 0) {
-    const entries = paused.map(
-      (pause) =>
-        `${pause.scope === 'bridge' ? 'all bridge calls' : pause.scope} for ${pause.retryInSeconds} s (${pause.error})`,
-    );
-    lines.push(`**REST bridge paused:** ${entries.join('; ')}`);
+    lines.push(`**REST bridge paused:** ${paused.map(formatRestPause).join('; ')}`);
   }
   return lines.join('\n');
 }
