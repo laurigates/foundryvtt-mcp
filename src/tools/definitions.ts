@@ -506,13 +506,14 @@ export const diagnosticsTools = [
   {
     name: 'diagnose_errors',
     description:
-      'Stub: returns a fixed "no errors detected" summary regardless of input; real diagnostic logic is not implemented, so the summary reflects nothing about the server. For actual log content use get_recent_logs.',
+      "Diagnose why Foundry tools fail or return too little: lists each problem with the Socket.IO connection, the world snapshot and the REST bridge, with what to do about it, then summarizes the errors Foundry's Gamemaster browser logged in the last hour (totals, categories, up to the 10 latest). The error summary needs the REST bridge (FOUNDRY_API_KEY and FOUNDRY_REST_URL); without an answer from it that part says it was not checked, which does not mean there were no errors. Use when: a tool failed, data is missing or stale, or the user reports errors in Foundry. Do not use when: you only want connection status and versions (get_health_status) or full log entries (get_recent_logs, search_logs).",
     inputSchema: {
       type: 'object',
       properties: {
         category: {
           type: 'string',
-          description: 'Error category to focus on',
+          description:
+            'Only list Foundry errors whose category or message contains this text, e.g. "TypeError" or "Network" (case-insensitive). Totals and connection problems are always shown.',
         },
       },
     },

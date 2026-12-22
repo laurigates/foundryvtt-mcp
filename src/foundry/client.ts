@@ -345,6 +345,8 @@ export interface ConnectionReport {
     state?: RestState;
     /** Why the last REST request failed; absent when it succeeded. */
     lastError?: string;
+    /** The last REST request failed because FOUNDRY_API_KEY was refused (HTTP 401/403). */
+    keyRejected?: true;
     /** Dual mode: pauses still running; absent when none. */
     paused?: RestPause[];
   };
@@ -523,6 +525,7 @@ export class FoundryClient {
   private restLastError: string | undefined;
   /** The last REST failure was a timeout, so the bridge itself may still be up. */
   private restTimedOut = false;
+  private restKeyRejected = false;
   /** Dual mode: skip every bridge call until this time (transport failure, probe 5xx). */
   private restRetryAfter = 0;
   private restPauseError: string | undefined;
@@ -661,6 +664,9 @@ export class FoundryClient {
       }
       if (this.restLastError !== undefined && this.restState !== 'ok') {
         report.rest.lastError = this.restLastError;
+      }
+      if (this.restKeyRejected && this.restState === 'rejected') {
+        report.rest.keyRejected = true;
       }
       const paused = this.activeRestPauses();
       if (paused.length > 0) {
@@ -857,6 +863,8 @@ export class FoundryClient {
     const state = classifyRestFailure(error);
     this.restState = state;
     this.restLastError = restErrorSummary(error);
+    const status = restStatusOf(error);
+    this.restKeyRejected = status === 401 || status === 403;
     this.restTimedOut =
       state === 'unreachable' && TIMEOUT_CODES.has(describeRestFailure(error).code);
     return state;

@@ -89,7 +89,7 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
   generate_npc: ['local'],
   generate_loot: ['local'],
   lookup_rule: ['local'],
-  diagnose_errors: ['local'],
+  diagnose_errors: ['connection-health', 'logs'],
   get_health_status: ['connection-health', 'world-info', 'system-health'],
 
   get_combat_state: ['world-snapshot'],

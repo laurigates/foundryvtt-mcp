@@ -9,7 +9,11 @@ import type { DiagnosticsClient } from '../../diagnostics/client.js';
 import type { LogEntry } from '../../diagnostics/types.js';
 import { LogEntrySchema } from '../../diagnostics/types.js';
 import type { ConnectionReport, FoundryClient } from '../../foundry/client.js';
-import type { DiagnosticSystem } from '../../utils/diagnostics.js';
+import {
+  type DiagnosticFinding,
+  type DiagnosticSystem,
+  formatRestPause,
+} from '../../utils/diagnostics.js';
 import { withToolError } from './utils.js';
 
 /** Valid log levels recognized by the tool schema */
@@ -282,56 +286,102 @@ ${performanceLines.join('\n')}
   });
 }
 
+type ErrorDiagnosis = Awaited<ReturnType<DiagnosticsClient['diagnoseErrors']>>;
+
+/** How far back `diagnose_errors` looks in the bridge's log buffer. */
+const DIAGNOSIS_TIMEFRAME_SECONDS = 3600;
+
+function formatFinding(finding: DiagnosticFinding): string {
+  const lines = [
+    `${finding.severity === 'error' ? '❌' : '⚠️'} **${finding.area}:** ${finding.problem}`,
+    ...finding.suggestions.map((suggestion) => `  - ${suggestion}`),
+  ];
+  if (finding.documentationUrl) {
+    lines.push(`  - Guide: ${finding.documentationUrl}`);
+  }
+  return lines.join('\n');
+}
+
 /**
- * Handles error diagnosis requests
+ * The bridge's error analysis. `category` narrows what is listed, not the
+ * totals; the bridge returns at most its last 10 entries.
+ */
+function formatErrorAnalysis(diagnosis: ErrorDiagnosis, category: string | undefined): string {
+  const wanted = category?.toLowerCase();
+  const matches = (text: string) => wanted === undefined || text.toLowerCase().includes(wanted);
+  const { totalErrors, uniqueErrors, categories } = diagnosis.summary;
+
+  const counts = Object.entries(categories)
+    .filter(([name]) => matches(name))
+    .map(([name, count]) => `- ${name}: ${count}`);
+  const entries = diagnosis.recentErrors
+    .filter((entry) => matches(entry.message))
+    .map((entry) => `- [${entry.timestamp}] ${entry.message}`);
+  const suggestions = diagnosis.suggestions
+    .filter((entry) => matches(entry.category))
+    .map((entry) => `- ${entry.suggestion} (${entry.category}, ${entry.priority} priority)`);
+
+  const sections = [`${totalErrors} error(s), ${uniqueErrors} distinct`];
+  if (counts.length > 0) {
+    sections.push(`**By category:**\n${counts.join('\n')}`);
+  }
+  if (entries.length > 0) {
+    sections.push(`**Latest:**\n${entries.join('\n')}`);
+  } else if (totalErrors > 0 && category !== undefined) {
+    sections.push(`None of the latest entries match "${category}".`);
+  }
+  if (suggestions.length > 0) {
+    sections.push(`**Suggestions:**\n${suggestions.join('\n')}`);
+  }
+  return sections.join('\n\n');
+}
+
+/**
+ * Handles error diagnosis requests: problems with the MCP's own connections,
+ * then the errors Foundry logged in the last hour. A part that could not be
+ * checked says so, because "no errors found" would read as a clean result.
  */
 export async function handleDiagnoseErrors(
   args: {
     category?: string;
   },
-  _diagnosticSystem: DiagnosticSystem,
+  diagnosticSystem: DiagnosticSystem,
+  foundryClient: FoundryClient,
+  diagnosticsClient: DiagnosticsClient,
 ) {
-  const { category } = args;
+  const category = args.category?.trim() || undefined;
 
   return withToolError('diagnose errors', async () => {
-    // Mock diagnosis since the method doesn't exist yet
-    const diagnosis = {
-      errors: [],
-      recommendations: ['No specific errors detected', 'System appears to be functioning normally'],
-      systemStatus: 'Operational',
-    };
+    let foundryErrors: string;
+    let bridgeError: string | undefined;
+    if (foundryClient.getConnectionReport().rest.configured) {
+      try {
+        const diagnosis = await diagnosticsClient.diagnoseErrors(DIAGNOSIS_TIMEFRAME_SECONDS);
+        foundryErrors = formatErrorAnalysis(diagnosis, category);
+      } catch (error) {
+        bridgeError = error instanceof Error ? error.message : 'The REST bridge did not answer';
+        foundryErrors = `Not checked. ${bridgeError}`;
+      }
+    } else {
+      foundryErrors =
+        "Not checked. Reading Foundry's error log needs the REST bridge (FOUNDRY_API_KEY and FOUNDRY_REST_URL).";
+    }
 
-    const errorsByCategory = diagnosis.errors.reduce(
-      (acc: Record<string, unknown[]>, error: { category: string }) => {
-        if (!acc[error.category]) {
-          acc[error.category] = [];
-        }
-        acc[error.category]?.push(error);
-        return acc;
-      },
-      {},
-    );
-
-    const errorSummary =
-      Object.entries(errorsByCategory)
-        .map(([cat, errors]: [string, unknown[]]) => `**${cat}:** ${errors.length} error(s)`)
-        .join('\n') || 'No errors found';
+    // After the request above, so the bridge finding reflects it.
+    const findings = await diagnosticSystem.diagnoseConnections(bridgeError);
 
     return {
       content: [
         {
           type: 'text',
           text: `🔧 **Error Diagnosis**
-**Category Filter:** ${category || 'All categories'}
-**Total Errors:** ${diagnosis.errors.length}
+**Category Filter:** ${category ?? 'All categories'}
 
-**Error Summary:**
-${errorSummary}
+**Connections:**
+${findings.map(formatFinding).join('\n') || '✅ No problems found'}
 
-**Recommendations:**
-${diagnosis.recommendations.map((rec: string) => `- ${rec}`).join('\n')}
-
-**System Status:** ${diagnosis.systemStatus}`,
+**Foundry errors in the last hour:**
+${foundryErrors}`,
         },
       ],
     };
@@ -409,11 +459,7 @@ function formatConnectionReport(report: ConnectionReport): string {
   ];
   const paused = report.rest.paused ?? [];
   if (paused.length > 0) {
-    const entries = paused.map(
-      (pause) =>
-        `${pause.scope === 'bridge' ? 'all bridge calls' : pause.scope} for ${pause.retryInSeconds} s (${pause.error})`,
-    );
-    lines.push(`**REST bridge paused:** ${entries.join('; ')}`);
+    lines.push(`**REST bridge paused:** ${paused.map(formatRestPause).join('; ')}`);
   }
   return lines.join('\n');
 }

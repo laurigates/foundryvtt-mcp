@@ -8,7 +8,9 @@ import type { DiagnosticsClient } from '../../../diagnostics/client.js';
 import type { LogEntry, SystemHealth } from '../../../diagnostics/types.js';
 import { SystemHealthSchema } from '../../../diagnostics/types.js';
 import type { ConnectionReport, FoundryClient } from '../../../foundry/client.js';
+import { DiagnosticSystem } from '../../../utils/diagnostics.js';
 import {
+  handleDiagnoseErrors,
   handleGetHealthStatus,
   handleGetRecentLogs,
   handleGetSystemHealth,
@@ -664,5 +666,137 @@ describe('handleGetHealthStatus', () => {
       expect(text).toContain('REST only (deprecated)');
       expect(text).toContain('**Socket.IO:** not used');
     });
+  });
+});
+
+describe('handleDiagnoseErrors (#318)', () => {
+  const bridge = { configured: true, baseUrl: 'http://bridge:3030' } as const;
+  const DIAGNOSIS = {
+    timestamp: '2026-12-22T12:00:00.000Z',
+    timeframe: '3600 seconds',
+    summary: {
+      totalErrors: 3,
+      uniqueErrors: 2,
+      categories: { TypeError: 2, 'Network Error': 1 },
+    },
+    recentErrors: [
+      {
+        timestamp: '2026-12-22T11:58:00.000Z',
+        level: 'error' as const,
+        message: 'TypeError: x is undefined',
+        source: 'module' as const,
+      },
+      {
+        timestamp: '2026-12-22T11:59:00.000Z',
+        level: 'error' as const,
+        message: 'Network Error while loading tiles',
+        source: 'foundry' as const,
+      },
+    ],
+    suggestions: [
+      { category: 'TypeError', suggestion: 'Check for undefined variables', priority: 'high' },
+    ],
+    healthScore: 95,
+  };
+
+  function diagnose(
+    report: ConnectionReport,
+    diagnoseErrors: () => Promise<unknown> = async () => DIAGNOSIS,
+    args: { category?: string } = {},
+    stale = false,
+  ) {
+    const client = {
+      isWorldDataStale: () => stale,
+      getConnectionReport: () => report,
+      checkUnansweredRest: vi.fn(),
+    } as unknown as FoundryClient;
+    const spy = vi.fn(diagnoseErrors);
+    const diagnosticsClient = { diagnoseErrors: spy } as unknown as DiagnosticsClient;
+    return handleDiagnoseErrors(args, new DiagnosticSystem(client), client, diagnosticsClient).then(
+      (result) => ({ text: getText(result), spy }),
+    );
+  }
+
+  const healthyDual: ConnectionReport = {
+    mode: 'dual',
+    socket: { used: true, connected: true },
+    rest: { ...bridge, reachable: true, state: 'ok' },
+  };
+
+  it('reports the errors Foundry logged and no connection problem', async () => {
+    const { text, spy } = await diagnose(healthyDual);
+
+    expect(spy).toHaveBeenCalledWith(3600);
+    expect(text).toContain('✅ No problems found');
+    expect(text).toContain('3 error(s), 2 distinct');
+    expect(text).toContain('- TypeError: 2');
+    expect(text).toContain('Network Error while loading tiles');
+    expect(text).toContain('Check for undefined variables (TypeError, high priority)');
+  });
+
+  it('narrows the listing, not the totals, to a category', async () => {
+    const { text } = await diagnose(healthyDual, undefined, { category: 'network' });
+
+    expect(text).toContain('**Category Filter:** network');
+    expect(text).toContain('3 error(s), 2 distinct');
+    expect(text).toContain('Network Error while loading tiles');
+    expect(text).not.toContain('TypeError');
+  });
+
+  it('says when no listed entry matches the category', async () => {
+    const { text } = await diagnose(healthyDual, undefined, { category: 'permission' });
+    expect(text).toContain('None of the latest entries match "permission".');
+  });
+
+  it('names no category when none was given and the bridge lists no entries', async () => {
+    const { text } = await diagnose(healthyDual, async () => ({ ...DIAGNOSIS, recentErrors: [] }));
+    expect(text).toContain('3 error(s), 2 distinct');
+    expect(text).not.toContain('undefined"');
+  });
+
+  it('says the error log was not checked without a bridge, instead of reporting none', async () => {
+    const { text, spy } = await diagnose({
+      mode: 'socket',
+      socket: { used: true, connected: true },
+      rest: { configured: false },
+    });
+
+    expect(spy).not.toHaveBeenCalled();
+    expect(text).toContain('Not checked.');
+    expect(text).toContain('FOUNDRY_REST_URL');
+    expect(text).not.toContain('0 error(s)');
+  });
+
+  it('does not call the connections healthy when the bridge answer was unreadable', async () => {
+    const { text } = await diagnose(healthyDual, async () => {
+      throw new Error('Failed to diagnose errors: summary is required');
+    });
+
+    expect(text).toContain('Not checked. Failed to diagnose errors: summary is required');
+    expect(text).toContain('The bridge sent an answer this server cannot read');
+    expect(text).not.toContain('No problems found');
+  });
+
+  it('reports a failed bridge call in both parts', async () => {
+    const { text } = await diagnose(
+      {
+        ...healthyDual,
+        rest: {
+          ...bridge,
+          reachable: false,
+          state: 'unreachable',
+          lastError: 'connect ECONNREFUSED',
+        },
+      },
+      async () => {
+        throw new Error('Failed to diagnose errors: The REST bridge is unavailable');
+      },
+    );
+
+    expect(text).toContain(
+      '⚠️ **REST bridge:** The bridge server does not answer: connect ECONNREFUSED',
+    );
+    expect(text).toContain('Not checked. Failed to diagnose errors');
+    expect(text).not.toContain('No problems found');
   });
 });
