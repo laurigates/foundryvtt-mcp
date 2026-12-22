@@ -101,6 +101,6 @@ Setup (the module's [usage guide](https://github.com/laurigates/foundryvtt-local
    FOUNDRY_REST_URL=http://localhost:3030
    ```
 
-`FOUNDRY_URL` keeps pointing at Foundry itself. `get_health_status` shows the mode (`Socket.IO + REST bridge (dual)`) and the bridge's state: reachable, unreachable (no answer), answering with errors (5xx), last request rejected (4xx) or unusable response, with the last error and any running pauses.
+`FOUNDRY_URL` keeps pointing at Foundry itself. `get_health_status` shows the mode (`Socket.IO + REST bridge (dual)`) and the bridge's state: reachable, unreachable (no answer), up but without an answer from Foundry (usually no Gamemaster logged in through a browser), answering with errors (5xx), last request rejected (4xx) or unusable response, with the last error and any running pauses.
 
 **Deprecated REST-only mode.** `FOUNDRY_API_KEY` without Socket.IO credentials, or with credentials but no `FOUNDRY_REST_URL`, still selects the old REST-only mode, in which `FOUNDRY_URL` must point at the bridge. The second case is deliberate: the MCP does not guess that such a configuration meant dual mode. It has no writes, combat, journals, chat or live updates, and logs a warning at startup. Set `FOUNDRY_URL` to Foundry and `FOUNDRY_REST_URL` to the bridge to move to dual mode.

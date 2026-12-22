@@ -64,6 +64,8 @@ export interface FoundryActor {
     }
   >;
   level?: number;
+  /** Challenge rating; dnd5e NPCs have this instead of a level. */
+  cr?: number;
   experience?: {
     value: number;
     max: number;
@@ -81,7 +83,7 @@ export interface FoundryActor {
 }
 
 /** A displayed {@link FoundryActor} value that can be derived-and-absent. */
-export type DerivedActorField = 'ac' | 'hpMax';
+export type DerivedActorField = 'ac' | 'hpMax' | 'saves';
 
 /**
  * Represents an item (weapon, armor, spell, etc.) in FoundryVTT
@@ -785,6 +787,8 @@ export interface GeneratedQuest {
  */
 export interface WorldActor {
   _id: string;
+  /** Document statistics; `systemId` names the game system that wrote the data. */
+  _stats?: { systemId?: string | null };
   name: string;
   type: string;
   img?: string;
