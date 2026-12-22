@@ -57,11 +57,15 @@ export function socketOrigin(baseUrl: string): string {
   return new URL(baseUrl).origin;
 }
 
+/** A server that accepts the connection but never answers must not hang the login. */
+const JOIN_TIMEOUT_MS = 15_000;
+
 /**
  * Extracts the session cookie value from a GET /join response.
  */
 async function getSessionCookie(baseUrl: string): Promise<string> {
   const res = await axios.get(`${baseUrl}/join`, {
+    timeout: JOIN_TIMEOUT_MS,
     // Matches the POST /join (#305); harmless here, and keeps both requests
     // looking like the same browser-origin login flow.
     headers: { Origin: socketOrigin(baseUrl) },
@@ -210,6 +214,7 @@ export async function authenticateFoundry(
       password,
     },
     {
+      timeout: JOIN_TIMEOUT_MS,
       headers: {
         'Content-Type': 'application/json',
         Cookie: `session=${session}`,
