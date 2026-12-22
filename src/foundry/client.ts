@@ -2259,12 +2259,29 @@ export function worldInfoToFoundry(worldData: WorldData): FoundryWorld {
     title: (w.title as string) || 'Unknown World',
     description: (w.description as string) || '',
     system: (s.id as string) || 'unknown',
-    coreVersion: (r.version as string) || (r.generation as string) || 'unknown',
+    coreVersion: coreVersionOf(w, r),
     systemVersion: (s.version as string) || 'unknown',
     playtime: 0,
     created: new Date().toISOString(),
     modified: new Date().toISOString(),
   };
+}
+
+/**
+ * The Foundry build, e.g. "14.369". The world document carries it; the v14
+ * `release` object has only `generation` and `build` (#339).
+ */
+function coreVersionOf(world: Record<string, unknown>, release: Record<string, unknown>): string {
+  for (const version of [world.coreVersion, release.version]) {
+    if (typeof version === 'string' && version !== '') {
+      return version;
+    }
+  }
+  const { generation, build } = release;
+  if (typeof generation !== 'number') {
+    return 'unknown';
+  }
+  return typeof build === 'number' ? `${generation}.${build}` : String(generation);
 }
 
 export function worldActorToFoundry(a: WorldActor): FoundryActor {
@@ -2281,7 +2298,11 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
     mappedAbilities = {};
     for (const [key, val] of Object.entries(abilitiesRaw)) {
       if (isRecord(val)) {
-        const value = typeof val.value === 'number' ? val.value : 10;
+        // A missing score stays missing: 10 would read as real data (#311).
+        if (typeof val.value !== 'number') {
+          continue;
+        }
+        const { value } = val;
         const entry: { value: number; mod: number; save?: number } = {
           value,
           // dnd5e source data has no `mod`; it is exact from the score (#308).
@@ -2338,12 +2359,27 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
     actor.level = details.level;
   } else if (a.type === 'character') {
     // dnd5e source data has no `details.level`; it is the class-item sum (#308).
+    // dnd5e prepares 0 for a character with no class items; `[]` is that case
+    // only when dnd5e wrote the document, as other systems have no class items (#339).
+    const classless =
+      a._stats?.systemId === 'dnd5e' && a.items?.every((item) => item.type !== 'class');
+    if (classless) {
+      actor.level = 0;
+    }
     const level = characterClassLevel(a.items);
     if (level !== undefined) {
       actor.level = level;
       const attributes = isRecord(sys.attributes) ? sys.attributes : {};
       const prof = typeof attributes.prof === 'number' ? attributes.prof : proficiencyBonus(level);
       actor.attributes = { prof };
+    }
+  }
+
+  if (a.type === 'npc' && typeof details.cr === 'number') {
+    actor.cr = details.cr;
+    // Exact from CR alone; an NPC that also has class levels is left out.
+    if (!a.items?.some((item) => item.type === 'class')) {
+      actor.attributes = { prof: proficiencyBonus(Math.max(details.cr, 1)) };
     }
   }
 
