@@ -33,7 +33,7 @@ export async function handleGetSceneInfo(
 **Dimensions:** ${scene.width} x ${scene.height} pixels
 **Padding:** ${scene.padding * 100}%
 **Global Light:** ${scene.globalLight ? 'Enabled' : 'Disabled'}
-**Darkness Level:** ${scene.darkness * 100}%
+**Darkness Level:** ${typeof scene.darkness === 'number' ? `${Math.round(scene.darkness * 100)}%` : 'Unavailable'}
 
 **Description:** ${scene.description || 'No description available.'}`,
         },

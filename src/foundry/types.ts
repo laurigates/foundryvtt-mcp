@@ -203,7 +203,8 @@ export interface FoundryScene {
   // Scene lighting
   globalLight: boolean;
   globalLightThreshold?: number;
-  darkness: number;
+  /** 0 (day) to 1 (night); absent when the source does not report it. */
+  darkness?: number;
   // Tokens and objects on the scene
   tokens?: FoundryToken[];
   walls?: FoundryWall[];
@@ -835,8 +836,11 @@ export interface WorldScene {
   sounds?: Array<Record<string, unknown>>;
   notes?: Array<Record<string, unknown>>;
   tiles?: Array<Record<string, unknown>>;
-  darkness: number;
-  globalLight: boolean;
+  /** Lighting since v12: `darknessLevel`, `globalLight.enabled` and more. */
+  environment?: Record<string, unknown>;
+  /** Before `environment` existed. */
+  darkness?: number;
+  globalLight?: boolean;
   globalLightThreshold?: number;
   folder?: string | null;
   sort?: number;
@@ -957,7 +961,9 @@ export interface WorldEffect {
   name: string;
   img?: string;
   type?: string;
+  /** From v14 the effect's changes are here, as `system.changes`. */
   system?: Record<string, unknown>;
+  /** v13 only; see `system`. */
   changes?: Array<{
     key: string;
     mode: number;

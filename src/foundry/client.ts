@@ -2363,6 +2363,24 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
   return actor;
 }
 
+/**
+ * Scene lighting from the source document: under `environment` in v13 and v14,
+ * at the top level in older builds (#344). `darkness` is left out when the
+ * scene has neither, so the caller can say so.
+ */
+function sceneLighting(s: WorldScene): Pick<FoundryScene, 'globalLight' | 'darkness'> {
+  const environment = isRecord(s.environment) ? s.environment : {};
+  const enabled = extractNested(environment, 'globalLight', 'enabled');
+  const lighting: Pick<FoundryScene, 'globalLight' | 'darkness'> = {
+    globalLight: typeof enabled === 'boolean' ? enabled : s.globalLight === true,
+  };
+  const darkness = environment.darknessLevel ?? s.darkness;
+  if (typeof darkness === 'number') {
+    lighting.darkness = darkness;
+  }
+  return lighting;
+}
+
 function worldSceneToFoundry(s: WorldScene): FoundryScene {
   const scene: FoundryScene = {
     _id: s._id,
@@ -2374,8 +2392,7 @@ function worldSceneToFoundry(s: WorldScene): FoundryScene {
     padding: s.padding,
     shiftX: 0,
     shiftY: 0,
-    globalLight: s.globalLight,
-    darkness: s.darkness,
+    ...sceneLighting(s),
   };
   if (s.img) {
     scene.img = s.img;
