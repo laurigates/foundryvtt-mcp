@@ -64,6 +64,8 @@ export interface FoundryActor {
     }
   >;
   level?: number;
+  /** Challenge rating; dnd5e NPCs have this instead of a level. */
+  cr?: number;
   experience?: {
     value: number;
     max: number;
@@ -785,6 +787,8 @@ export interface GeneratedQuest {
  */
 export interface WorldActor {
   _id: string;
+  /** Document statistics; `systemId` names the game system that wrote the data. */
+  _stats?: { systemId?: string | null };
   name: string;
   type: string;
   img?: string;
