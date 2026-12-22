@@ -6,7 +6,7 @@
  * compare them with what the code does now:
  * - tools: the availability gate (tools/availability.ts) and the source table
  *   (foundry/capabilities.ts);
- * - resources: nothing declares their sources, so each one is read through a
+ * - resources: each one the gate (tools/resources.ts) offers is read through a
  *   real FoundryClient in each mode, with Socket.IO and the bridge mocked, and
  *   the cell records which transport the answer came from.
  *
@@ -39,7 +39,7 @@ vi.mock('../../config/index.js', () => ({ config: { logLevel: 'info' } }));
 
 const { checkToolAvailability } = await import('../availability.js');
 const { getAllTools } = await import('../definitions.js');
-const { getAllResources } = await import('../resources.js');
+const { getAllResources, isResourceAvailable } = await import('../resources.js');
 const { handleReadResource } = await import('../handlers/resources.js');
 const { preferredSource, TOOL_CAPABILITIES } = await import('../../foundry/capabilities.js');
 const { FoundryClient } = await import('../../foundry/client.js');
@@ -118,10 +118,10 @@ const TOOL_MATRIX: Readonly<Record<string, Row>> = {
 };
 
 /**
- * What answers each resource, observed. `socket` means the snapshot's data is
- * in the answer, `rest GET <route>` that the bridge was asked for that route,
- * and `none` that neither answered: the resource is listed in every mode and
- * then returns an empty list or an unavailable message.
+ * What answers each resource, observed. `hidden` when resources/list leaves it
+ * out and a read is rejected with a reason; `socket` means the snapshot's data
+ * is in the answer, `rest GET <route>` that the bridge was asked for that
+ * route. `none` (offered, but neither answered) must not appear (#333).
  */
 const RESOURCE_MATRIX: Readonly<Record<string, Row>> = {
   'foundry://actors': {
@@ -130,18 +130,18 @@ const RESOURCE_MATRIX: Readonly<Record<string, Row>> = {
     dual: 'socket + rest GET /api/actors',
   },
   'foundry://items': { socket: 'socket', rest: 'rest GET /api/items', dual: 'socket' },
-  'foundry://scenes': { socket: 'socket', rest: 'none', dual: 'socket' },
+  'foundry://scenes': { socket: 'socket', rest: 'hidden', dual: 'socket' },
   'foundry://scenes/current': {
     socket: 'socket',
     rest: 'rest GET /api/scenes/current',
     dual: 'socket',
   },
-  'foundry://journals': { socket: 'socket', rest: 'none', dual: 'socket' },
-  'foundry://users': { socket: 'socket', rest: 'none', dual: 'socket' },
-  'foundry://combat': { socket: 'socket', rest: 'none', dual: 'socket' },
+  'foundry://journals': { socket: 'socket', rest: 'hidden', dual: 'socket' },
+  'foundry://users': { socket: 'socket', rest: 'hidden', dual: 'socket' },
+  'foundry://combat': { socket: 'socket', rest: 'hidden', dual: 'socket' },
   'foundry://world/settings': { socket: 'socket', rest: 'rest GET /api/world', dual: 'socket' },
   'foundry://system/diagnostics': {
-    socket: 'none',
+    socket: 'hidden',
     rest: 'rest GET /api/diagnostics/health',
     dual: 'rest GET /api/diagnostics/health',
   },
@@ -404,6 +404,10 @@ describe('capability matrix: resources', () => {
   ): Promise<Row> {
     const row: Partial<Record<TransportMode, string>> = {};
     for (const mode of MODES) {
+      if (!isResourceAvailable(uri, mode)) {
+        row[mode] = 'hidden';
+        continue;
+      }
       const client = clients[mode];
       routes.length = 0;
       const result = await handleReadResource(uri, client, new DiagnosticsClient(client));

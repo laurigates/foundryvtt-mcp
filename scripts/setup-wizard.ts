@@ -7,9 +7,11 @@
  * to reduce setup friction and improve the onboarding experience.
  */
 
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import axios from 'axios';
 // Not ../src/foundry/client.js: importing that resolves the whole config and
 // exits while FOUNDRY_URL is still unset, the state this wizard exists to fix.
@@ -20,7 +22,9 @@ interface WizardConfig {
   apiKey?: string;
   username?: string;
   password?: string;
-  authMethod: 'api-key' | 'credentials';
+  /** REST bridge URL; dual mode only. In `api-key` mode `foundryUrl` is the bridge. */
+  restUrl?: string;
+  authMethod: 'credentials' | 'dual' | 'api-key';
 }
 
 class SetupWizard {
@@ -65,7 +69,12 @@ class SetupWizard {
       await this.generateEnvFile();
 
       // Step 7: Run final validation
-      await this.runFinalValidation();
+      const validated = await this.runFinalValidation();
+      if (!validated) {
+        process.exitCode = 1;
+        console.log('\n📚 For help, see: SETUP_GUIDE.md');
+        return;
+      }
 
       console.log('\n🎉 Setup completed successfully!');
       console.log('\n📚 Next steps:');
@@ -78,9 +87,7 @@ class SetupWizard {
       console.log(
         '   adds prepared actor values, compendium search and diagnostics alongside Socket.IO.',
       );
-      console.log(
-        '   It has no published release yet; see docs/guides/configuration.md#optional-rest-bridge-augment.',
-      );
+      console.log('   See docs/guides/configuration.md#optional-rest-bridge-augment.');
     } catch (error) {
       console.error('\n❌ Setup failed:', error instanceof Error ? error.message : error);
       console.log('\n📚 For help, see: SETUP_GUIDE.md');
@@ -240,26 +247,31 @@ class SetupWizard {
   private async chooseAuthMethod(): Promise<void> {
     console.log('🔐 Step 3: Authentication Method\n');
 
-    console.log('Choose your authentication method:');
+    console.log('Choose how to connect:');
+    console.log('1. Username/Password (Socket.IO, the primary transport)');
     console.log(
-      '1. API Key (deprecated REST-only mode - requires the foundryvtt-local-rest-api module and bridge server)',
+      '2. Username/Password plus the REST bridge (dual mode: adds prepared actor values, compendium search and logs)',
     );
-    console.log('2. Username/Password (Socket.IO, the primary transport)\n');
+    console.log('3. API key only (deprecated REST-only mode: no writes, combat or journals)\n');
 
-    const choice = await this.question('Enter your choice (1 or 2): ');
+    const choice = await this.question('Enter your choice (1, 2 or 3): ');
 
     switch (choice.trim()) {
       case '1':
-        this.config.authMethod = 'api-key';
-        console.log('📱 Selected: API Key authentication\n');
+        this.config.authMethod = 'credentials';
+        console.log('🔑 Selected: Username/Password\n');
         break;
       case '2':
-        this.config.authMethod = 'credentials';
-        console.log('🔑 Selected: Username/Password authentication\n');
+        this.config.authMethod = 'dual';
+        console.log('🔑 Selected: Username/Password plus the REST bridge\n');
+        break;
+      case '3':
+        this.config.authMethod = 'api-key';
+        console.log('📱 Selected: API key only\n');
         break;
       default:
-        console.log('❌ Invalid choice. Defaulting to API Key method.\n');
-        this.config.authMethod = 'api-key';
+        console.log('❌ Invalid choice. Defaulting to Username/Password.\n');
+        this.config.authMethod = 'credentials';
     }
   }
 
@@ -269,33 +281,7 @@ class SetupWizard {
   private async configureAuthentication(): Promise<void> {
     console.log('⚙️ Step 4: Authentication Configuration\n');
 
-    if (this.config.authMethod === 'api-key') {
-      console.log('🔧 API Key Setup:');
-      console.log(
-        '1. Get the module and bridge server from https://github.com/laurigates/foundryvtt-local-rest-api',
-      );
-      console.log(
-        '   (no published release yet: install the module from a checkout into Data/modules/)',
-      );
-      console.log('2. Enable the module in your world settings');
-      console.log('3. Go to Settings → Module Settings → Foundry Local REST API');
-      console.log('4. Enable the REST API and copy the generated API key');
-      console.log(
-        '5. Start the bridge server (port 3030 by default) and keep a Gamemaster logged in through a browser',
-      );
-      console.log(
-        '   In this mode FOUNDRY_URL must be the bridge URL. For dual mode (Socket.IO plus the bridge),',
-      );
-      console.log(
-        '   choose credentials instead and add FOUNDRY_API_KEY and FOUNDRY_REST_URL to .env afterwards.\n',
-      );
-
-      this.config.apiKey = await this.question('🔑 Enter your API key: ');
-
-      if (!this.config.apiKey?.trim()) {
-        throw new Error('API key is required for API key authentication');
-      }
-    } else {
+    if (this.config.authMethod !== 'api-key') {
       console.log('👤 Username/Password Setup:\n');
 
       this.config.username = await this.question('👤 Username: ');
@@ -304,6 +290,44 @@ class SetupWizard {
       if (!this.config.username?.trim() || !this.config.password?.trim()) {
         throw new Error('Both username and password are required');
       }
+    }
+
+    if (this.config.authMethod !== 'credentials') {
+      await this.configureBridge();
+    }
+  }
+
+  /**
+   * Ask for the REST bridge key and, in dual mode, its URL. REST-only mode has
+   * no separate URL: FOUNDRY_URL is the bridge there.
+   */
+  private async configureBridge(): Promise<void> {
+    console.log('🔧 REST Bridge Setup:');
+    console.log(
+      '1. Install the module in Foundry from https://github.com/laurigates/foundryvtt-local-rest-api/releases/latest/download/module.json',
+    );
+    console.log('2. Enable the module in your world settings');
+    console.log('3. Go to Settings → Module Settings → Foundry Local REST API');
+    console.log('4. Enable the REST API and copy the generated API key');
+    console.log(
+      '5. Start the bridge server from https://github.com/laurigates/foundryvtt-local-rest-api (port 3030 by default)',
+    );
+    console.log('   and keep a Gamemaster logged in through a browser\n');
+
+    if (this.config.authMethod === 'dual') {
+      const entered = await this.question('🌐 Bridge URL (default http://localhost:3030): ');
+      const restUrl = (entered.trim() || 'http://localhost:3030').replace(/\/+$/, '');
+      if (!this.isValidUrl(restUrl)) {
+        throw new Error('Invalid bridge URL. Please include protocol (http:// or https://)');
+      }
+      this.config.restUrl = restUrl;
+    } else {
+      console.log('   In this mode the FoundryVTT URL entered above must be the bridge URL.\n');
+    }
+
+    this.config.apiKey = (await this.question('🔑 Enter your API key: ')).trim();
+    if (!this.config.apiKey) {
+      throw new Error('An API key is required to use the REST bridge');
     }
   }
 
@@ -319,32 +343,18 @@ class SetupWizard {
 
     console.log('Testing authentication...');
 
-    try {
-      if (this.config.authMethod === 'api-key' && this.config.apiKey) {
-        // Probe the REST module's authenticated /api/world route and require a
-        // JSON object back. Core FoundryVTT serves /api/status unauthenticated,
-        // so a 200 there proves neither the module nor the key (#230, #255).
-        // probeRestModule turns HTTP errors into messages naming the key or
-        // the missing module; the catch below prefixes them.
-        const { foundryUrl, apiKey } = this.config;
-        const world = await probeRestModule((url) =>
-          axios.get(`${foundryUrl}${url}`, {
-            headers: {
-              'x-api-key': apiKey,
-            },
-            timeout: 5000,
-          }),
-        );
-
-        console.log('✅ API key authentication successful (REST module answered /api/world)');
-        console.log(
-          `📊 Connected to world: ${typeof world.title === 'string' ? world.title : 'Unknown'}\n`,
-        );
-      } else if (this.config.authMethod === 'credentials') {
-        // For credentials, we'll just verify they're provided
-        // Full authentication test would require WebSocket connection
-        console.log('✅ Credentials configured (full test will occur at runtime)\n');
+    if (this.config.authMethod !== 'api-key') {
+      // Full authentication test would require a WebSocket connection; step 7 makes one.
+      console.log('✅ Credentials configured (tested in the final validation)');
+      if (this.config.authMethod === 'dual') {
+        await this.checkDualBridge();
       }
+      console.log('');
+      return;
+    }
+
+    try {
+      await this.probeBridge(this.config.foundryUrl);
     } catch (error) {
       if (axios.isAxiosError(error)) {
         if (error.response?.status === 401) {
@@ -358,6 +368,45 @@ class SetupWizard {
       throw new Error(
         `Authentication test failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
       );
+    }
+  }
+
+  /**
+   * Require the bridge's authenticated /api/world to answer with the module
+   * envelope. /api/status needs no key, so a 200 there proves neither the
+   * module nor the key (#230, #255). probeRestModule turns HTTP errors into
+   * messages naming the key or the missing module.
+   */
+  private async probeBridge(baseUrl: string): Promise<void> {
+    const { apiKey } = this.config;
+    const world = await probeRestModule((url) =>
+      axios.get(`${baseUrl}${url}`, {
+        headers: {
+          'x-api-key': apiKey,
+        },
+        timeout: 5000,
+      }),
+    );
+
+    console.log('✅ API key authentication successful (REST module answered /api/world)');
+    console.log(
+      `📊 Connected to world: ${typeof world.title === 'string' ? world.title : 'Unknown'}`,
+    );
+  }
+
+  /**
+   * Dual mode works without the bridge, so a failed check is a warning and the
+   * configuration is still written, as `FoundryClient.connect()` behaves.
+   */
+  private async checkDualBridge(): Promise<void> {
+    try {
+      await this.probeBridge(this.config.restUrl ?? '');
+    } catch (error) {
+      console.log(
+        `⚠️ The REST bridge check failed: ${error instanceof Error ? error.message : 'Unknown error'}`,
+      );
+      console.log('   Socket.IO works without it. Fix the bridge later; no new setup is needed');
+      console.log('   unless the URL or the key above is wrong.');
     }
   }
 
@@ -381,16 +430,22 @@ class SetupWizard {
     // Configure required variables
     envContent = this.updateEnvVariable(envContent, 'FOUNDRY_URL', this.config.foundryUrl!);
 
-    if (this.config.authMethod === 'api-key' && this.config.apiKey) {
-      envContent = this.updateEnvVariable(envContent, 'FOUNDRY_API_KEY', this.config.apiKey);
-      // Remove credentials if they exist
-      envContent = this.removeEnvVariable(envContent, 'FOUNDRY_USERNAME');
-      envContent = this.removeEnvVariable(envContent, 'FOUNDRY_PASSWORD');
-    } else if (this.config.authMethod === 'credentials') {
-      envContent = this.updateEnvVariable(envContent, 'FOUNDRY_USERNAME', this.config.username!);
-      envContent = this.updateEnvVariable(envContent, 'FOUNDRY_PASSWORD', this.config.password!);
-      // Remove API key if it exists
-      envContent = this.removeEnvVariable(envContent, 'FOUNDRY_API_KEY');
+    // One entry per variable the transport mode depends on (transport.ts). A
+    // leftover from an earlier setup would select another mode, so the unused
+    // ones are removed.
+    const { username, password, apiKey, restUrl } = this.config;
+    const variables: Record<string, string | undefined> = {
+      FOUNDRY_USERNAME: username,
+      FOUNDRY_PASSWORD: password,
+      FOUNDRY_API_KEY: apiKey,
+      FOUNDRY_REST_URL: restUrl,
+      // Would win over the username just entered.
+      FOUNDRY_USER_ID: undefined,
+    };
+    for (const [key, value] of Object.entries(variables)) {
+      envContent = value
+        ? this.updateEnvVariable(envContent, key, value)
+        : this.removeEnvVariable(envContent, key);
     }
 
     // Add generation timestamp
@@ -403,18 +458,31 @@ class SetupWizard {
   }
 
   /**
-   * Run final validation test
+   * Run final validation test: `test-connection` in its own process, so it
+   * reads the `.env` just written. dotenv never overrides a variable that is
+   * already set, so inherited FOUNDRY_* values would be tested instead.
    */
-  private async runFinalValidation(): Promise<void> {
+  private async runFinalValidation(): Promise<boolean> {
     console.log('🎯 Step 7: Final Validation\n');
+
+    const inherited = Object.keys(process.env).filter((key) => key.startsWith('FOUNDRY_'));
+    if (inherited.length > 0) {
+      console.log(`⚠️ Already set in this environment: ${inherited.join(', ')}.`);
+      console.log(
+        '   They take precedence over .env when the MCP server starts from here. This test ignores them.\n',
+      );
+    }
 
     console.log('Running final connectivity test...');
 
+    const env = { ...process.env };
+    for (const key of inherited) {
+      delete env[key];
+    }
     try {
-      // Import and test the actual MCP configuration
-      const { testConnection } = await import('../scripts/test-connection.js');
-      await testConnection();
+      await this.runScript('test-connection.ts', env);
       console.log('✅ All systems operational!\n');
+      return true;
     } catch (error) {
       console.log(
         `⚠️ Validation test encountered issues: ${error instanceof Error ? error.message : error}`,
@@ -422,10 +490,26 @@ class SetupWizard {
       console.log(
         'The configuration has been saved, but you may need to troubleshoot connectivity.\n',
       );
+      return false;
     }
   }
 
   // Helper Methods
+
+  /** Runs a sibling script with this process's loader (tsx) and waits for it to succeed. */
+  private runScript(name: string, env: NodeJS.ProcessEnv): Promise<void> {
+    const script = fileURLToPath(new URL(name, import.meta.url));
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [...process.execArgv, script], {
+        env,
+        stdio: ['ignore', 'inherit', 'inherit'],
+      });
+      child.once('error', reject);
+      child.once('exit', (code) =>
+        code === 0 ? resolve() : reject(new Error(`${name} exited with code ${code}`)),
+      );
+    });
+  }
 
   private async question(prompt: string): Promise<string> {
     return new Promise((resolve) => {
@@ -491,7 +575,8 @@ class SetupWizard {
     const line = `${key}=${value}`;
 
     if (regex.test(content)) {
-      return content.replace(regex, line);
+      // A function, so `$` in a password is not read as a replacement pattern.
+      return content.replace(regex, () => line);
     } else {
       return `${content}\n${line}`;
     }
@@ -504,7 +589,7 @@ class SetupWizard {
 }
 
 // Run the wizard if called directly
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const wizard = new SetupWizard();
   wizard.run().catch(console.error);
 }
