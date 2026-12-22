@@ -7,9 +7,11 @@
  * to reduce setup friction and improve the onboarding experience.
  */
 
+import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
 import axios from 'axios';
 // Not ../src/foundry/client.js: importing that resolves the whole config and
 // exits while FOUNDRY_URL is still unset, the state this wizard exists to fix.
@@ -449,17 +451,29 @@ class SetupWizard {
   }
 
   /**
-   * Run final validation test
+   * Run final validation test: `test-connection` in its own process, so it
+   * reads the `.env` just written. dotenv never overrides a variable that is
+   * already set, so inherited FOUNDRY_* values would be tested instead.
    */
   private async runFinalValidation(): Promise<void> {
     console.log('🎯 Step 7: Final Validation\n');
 
+    const inherited = Object.keys(process.env).filter((key) => key.startsWith('FOUNDRY_'));
+    if (inherited.length > 0) {
+      console.log(`⚠️ Already set in this environment: ${inherited.join(', ')}.`);
+      console.log(
+        '   They take precedence over .env when the MCP server starts from here. This test ignores them.\n',
+      );
+    }
+
     console.log('Running final connectivity test...');
 
+    const env = { ...process.env };
+    for (const key of inherited) {
+      delete env[key];
+    }
     try {
-      // Import and test the actual MCP configuration
-      const { testConnection } = await import('../scripts/test-connection.js');
-      await testConnection();
+      await this.runScript('test-connection.ts', env);
       console.log('✅ All systems operational!\n');
     } catch (error) {
       console.log(
@@ -472,6 +486,21 @@ class SetupWizard {
   }
 
   // Helper Methods
+
+  /** Runs a sibling script with this process's loader (tsx) and waits for it to succeed. */
+  private runScript(name: string, env: NodeJS.ProcessEnv): Promise<void> {
+    const script = fileURLToPath(new URL(name, import.meta.url));
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [...process.execArgv, script], {
+        env,
+        stdio: ['ignore', 'inherit', 'inherit'],
+      });
+      child.once('error', reject);
+      child.once('exit', (code) =>
+        code === 0 ? resolve() : reject(new Error(`${name} exited with code ${code}`)),
+      );
+    });
+  }
 
   private async question(prompt: string): Promise<string> {
     return new Promise((resolve) => {

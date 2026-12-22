@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -11,6 +12,8 @@ const axiosGet = vi.fn();
 vi.mock('axios', () => ({
   default: { get: (...args: unknown[]) => axiosGet(...args), isAxiosError: () => false },
 }));
+const spawn = vi.fn();
+vi.mock('node:child_process', () => ({ spawn: (...args: unknown[]) => spawn(...args) }));
 vi.mock('node:readline', () => ({
   createInterface: () => ({ question: vi.fn(), close: vi.fn() }),
 }));
@@ -106,5 +109,47 @@ describe('scripts/setup-wizard.ts transport modes', () => {
     const env = await setUp(['3', 'the-key']);
     expect(modeOf(env)).toBe('rest');
     expect(env).not.toHaveProperty('FOUNDRY_USERNAME');
+  });
+
+  describe('final validation', () => {
+    const validate = async () => {
+      const wizard = new SetupWizard();
+      await Reflect.apply(Reflect.get(wizard, 'runFinalValidation'), wizard, []);
+      return vi.mocked(console.log).mock.calls.flat().join('\n');
+    };
+    const exitWith = (code: number) =>
+      spawn.mockImplementation(() => {
+        const child = new EventEmitter();
+        queueMicrotask(() => child.emit('exit', code));
+        return child;
+      });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+      spawn.mockReset();
+    });
+
+    it('tests the written .env in a new process, without inherited FOUNDRY_* values', async () => {
+      vi.stubEnv('FOUNDRY_USER_ID', 'old-user');
+      vi.stubEnv('FOUNDRY_API_KEY', 'old-key');
+      exitWith(0);
+
+      const output = await validate();
+
+      const [, args, options] = spawn.mock.calls[0] ?? [];
+      expect(args.at(-1)).toMatch(/scripts\/test-connection\.ts$/);
+      expect(Object.keys(options.env).filter((key) => key.startsWith('FOUNDRY_'))).toEqual([]);
+      expect(options.env.PATH).toBe(process.env.PATH);
+      expect(output).toMatch(/Already set in this environment: .*FOUNDRY_USER_ID/);
+      expect(output).not.toContain('old-key');
+      expect(output).toContain('All systems operational');
+    });
+
+    it('does not claim success when the connection test fails', async () => {
+      exitWith(1);
+      const output = await validate();
+      expect(output).toContain('test-connection.ts exited with code 1');
+      expect(output).not.toContain('All systems operational');
+    });
   });
 });
