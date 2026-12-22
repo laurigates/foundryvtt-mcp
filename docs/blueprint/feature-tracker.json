@@ -126,9 +126,9 @@
       "id": "FR-018",
       "name": "Combat management (start/end, advance initiative)",
       "prd": "PRD-001",
-      "status": "partial",
+      "status": "complete",
       "priority": "high",
-      "note": "3/4 tools shipped (next_turn, end_combat, set_initiative); start_combat deferred (#172), skipDefeated refinement (#173)"
+      "note": "start_combat, next_turn (with skipDefeated), end_combat, set_initiative (#175, #191)"
     },
     {
       "id": "FR-019",
@@ -142,7 +142,7 @@
       "id": "FR-020",
       "name": "Scene navigation and switching",
       "prd": "PRD-001",
-      "status": "planned",
+      "status": "not_started",
       "priority": "medium"
     },
     {
@@ -157,29 +157,30 @@
       "id": "FR-022",
       "name": "Journal creation and editing",
       "prd": "PRD-001",
-      "status": "planned",
-      "priority": "low"
+      "status": "partial",
+      "priority": "low",
+      "note": "create_journal_entry shipped; editing an existing entry is not implemented"
     },
     {
       "id": "FR-023",
       "name": "Macro execution",
       "prd": "PRD-001",
-      "status": "planned",
+      "status": "not_started",
       "priority": "low"
     },
     {
       "id": "FR-024",
       "name": "Multi-world support",
       "prd": "PRD-001",
-      "status": "planned",
+      "status": "not_started",
       "priority": "low"
     }
   ],
   "summary": {
     "total": 24,
-    "complete": 18,
-    "partial": 1,
-    "planned": 5,
-    "completion_percentage": 75.0
+    "complete": 19,
+    "partial": 2,
+    "not_started": 3,
+    "completion_percentage": 79.2
   }
 }

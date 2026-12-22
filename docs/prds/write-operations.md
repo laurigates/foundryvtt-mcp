@@ -1,6 +1,6 @@
 # PRD-003: Write Operations — Game State Mutation
 
-**Status**: Planned
+**Status**: In progress (FR-018 and FR-021 done, FR-019 and FR-022 partial, FR-020, FR-023 and FR-024 not started)
 **Created**: 2026-03-12
 **Source**: docs/blueprint/feature-tracker.json (FR-018 through FR-024)
 **Confidence**: 8/10
@@ -11,7 +11,7 @@ Extend the foundryvtt-mcp server with write operations that allow AI assistants 
 
 ## Problem Statement
 
-The current implementation (v1.0.0) is entirely read-only. AI assistants can observe world state but cannot:
+When this PRD was written (v1.0.0) the server was entirely read-only. AI assistants can observe world state but cannot:
 - Take actions during combat (start/end combat, advance turns)
 - Move tokens or apply status effects
 - Navigate the GM between scenes
