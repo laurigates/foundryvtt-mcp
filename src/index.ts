@@ -35,7 +35,7 @@ import { FoundryClient, type FoundryClientConfig } from './foundry/client.js';
 import type { ToolAvailability } from './tools/index.js';
 import {
   assertResourceAvailable,
-  checkToolAvailability,
+  assertToolAvailable,
   getAvailableResources,
   getAvailableTools,
   routeResourceRequest,
@@ -147,13 +147,9 @@ class FoundryMCPServer {
       logger.info('Executing tool', { name, args });
 
       try {
-        // Discovery and execution share the availability rules. A blocked tool
-        // names the actual reason; a name absent from the table falls through
-        // to the router, which reports its own "Unknown tool" error.
-        const gate = checkToolAvailability(name, this.toolAvailability);
-        if (gate.status === 'blocked') {
-          throw new McpError(ErrorCode.InvalidRequest, gate.reason);
-        }
+        // Discovery and execution share the availability rules: a tool that is
+        // not listed cannot be called either.
+        assertToolAvailable(name, this.toolAvailability);
 
         return (await routeToolRequest(
           name,
