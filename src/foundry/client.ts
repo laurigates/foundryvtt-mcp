@@ -1662,8 +1662,15 @@ export class FoundryClient {
    * Emits a Socket.IO event with an acknowledgement callback, resolving the
    * server's response and rejecting on timeout. Mirrors the ack pattern used by
    * the `world` event in {@link connectAndLoadWorld}/{@link refreshWorldData}.
+   *
+   * @param onAck - runs inside the acknowledgement callback, before any later
+   *   packet is handled, and also for an answer that arrives after the timeout
    */
-  private emitWithAck<T>(event: string, payload: unknown): Promise<T> {
+  private emitWithAck<T>(
+    event: string,
+    payload: unknown,
+    onAck?: (response: T) => void,
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const socket = this.socket;
       if (!socket?.connected) {
@@ -1677,6 +1684,10 @@ export class FoundryClient {
       );
       socket.emit(event, payload, (response: T) => {
         clearTimeout(timeout);
+        // An answer to a replaced socket is older than the new snapshot.
+        if (this.socket === socket) {
+          onAck?.(response);
+        }
         resolve(response);
       });
     });
@@ -1711,8 +1722,12 @@ export class FoundryClient {
       action,
       operation: { broadcast: true, pack: null, modifiedTime: Date.now(), ...operation },
     };
+    // Applied in the callback, not after the await: a newer broadcast in the
+    // same read would otherwise be applied first and then overwritten.
     const ack = ModifyDocumentAckSchema.safeParse(
-      await this.emitWithAck<unknown>('modifyDocument', request),
+      await this.emitWithAck<unknown>('modifyDocument', request, (rawAck) =>
+        this.applyOwnWriteToCache(request, rawAck),
+      ),
     );
     if (!ack.success) {
       throw new Error(`Unrecognized modifyDocument acknowledgement for ${action} ${type}`);
@@ -1727,6 +1742,40 @@ export class FoundryClient {
     }
     const primary = responses.find((response) => !response.sideEffect);
     return primary?.result ?? [];
+  }
+
+  /**
+   * Applies a write's acknowledgement to `worldData` (#323). Foundry excludes
+   * the requesting socket from the broadcast, so the ack is the only copy of
+   * our own change, side effects included. Runs before the error check: one
+   * rejected entry does not undo the entries that succeeded.
+   *
+   * An entry that leaves out its type, action or parent takes them from the
+   * request, unless it is a side effect, which concerns some other document.
+   */
+  private applyOwnWriteToCache(
+    request: { type: string; action: string; operation: Record<string, unknown> },
+    rawAck: unknown,
+  ): void {
+    const entries = isRecord(rawAck) && Array.isArray(rawAck.results) ? rawAck.results : [rawAck];
+    for (const entry of entries) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const broadcast = parseDocumentBroadcast(
+        entry.sideEffect === true
+          ? entry
+          : {
+              ...entry,
+              type: request.type,
+              action: request.action,
+              operation: request.operation,
+            },
+      );
+      if (broadcast) {
+        this.applyBroadcastToCache(broadcast);
+      }
+    }
   }
 
   // ==========================================================================
@@ -2545,12 +2594,29 @@ export function worldInfoToFoundry(worldData: WorldData): FoundryWorld {
     title: (w.title as string) || 'Unknown World',
     description: (w.description as string) || '',
     system: (s.id as string) || 'unknown',
-    coreVersion: (r.version as string) || (r.generation as string) || 'unknown',
+    coreVersion: coreVersionOf(w, r),
     systemVersion: (s.version as string) || 'unknown',
     playtime: 0,
     created: new Date().toISOString(),
     modified: new Date().toISOString(),
   };
+}
+
+/**
+ * The Foundry build, e.g. "14.369". The world document carries it; the v14
+ * `release` object has only `generation` and `build` (#339).
+ */
+function coreVersionOf(world: Record<string, unknown>, release: Record<string, unknown>): string {
+  for (const version of [world.coreVersion, release.version]) {
+    if (typeof version === 'string' && version !== '') {
+      return version;
+    }
+  }
+  const { generation, build } = release;
+  if (typeof generation !== 'number') {
+    return 'unknown';
+  }
+  return typeof build === 'number' ? `${generation}.${build}` : String(generation);
 }
 
 export function worldActorToFoundry(a: WorldActor): FoundryActor {
@@ -2567,7 +2633,11 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
     mappedAbilities = {};
     for (const [key, val] of Object.entries(abilitiesRaw)) {
       if (isRecord(val)) {
-        const value = typeof val.value === 'number' ? val.value : 10;
+        // A missing score stays missing: 10 would read as real data (#311).
+        if (typeof val.value !== 'number') {
+          continue;
+        }
+        const { value } = val;
         const entry: { value: number; mod: number; save?: number } = {
           value,
           // dnd5e source data has no `mod`; it is exact from the score (#308).
@@ -2624,6 +2694,13 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
     actor.level = details.level;
   } else if (a.type === 'character') {
     // dnd5e source data has no `details.level`; it is the class-item sum (#308).
+    // dnd5e prepares 0 for a character with no class items; `[]` is that case
+    // only when dnd5e wrote the document, as other systems have no class items (#339).
+    const classless =
+      a._stats?.systemId === 'dnd5e' && a.items?.every((item) => item.type !== 'class');
+    if (classless) {
+      actor.level = 0;
+    }
     const level = characterClassLevel(a.items);
     if (level !== undefined) {
       actor.level = level;
@@ -2636,6 +2713,17 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
   const abilities = Object.values(mappedAbilities ?? {});
   if (abilities.length > 0 && abilities.every((ability) => ability.save === undefined)) {
     derivedUnavailable.push('saves');
+  }
+
+  if (a.type === 'npc' && typeof details.cr === 'number') {
+    actor.cr = details.cr;
+    const stored = extractNested(sys, 'attributes', 'prof');
+    if (typeof stored === 'number') {
+      actor.attributes = { prof: stored };
+    } else if (!a.items?.some((item) => item.type === 'class')) {
+      // Exact from CR alone; an NPC that also has class levels is left out.
+      actor.attributes = { prof: proficiencyBonus(Math.max(details.cr, 1)) };
+    }
   }
 
   if (derivedUnavailable.length > 0) {

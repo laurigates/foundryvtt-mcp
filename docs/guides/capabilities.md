@@ -73,8 +73,8 @@ Fallbacks after a failed bridge call are not shown.
 
 | MCP tool | Implemented behavior | Important limits |
 | --- | --- | --- |
-| `search_actors` | Find world actors by name/type; summarize level and HP. In dual mode, max HP comes from the bridge. | Text output does **not** include actor IDs. |
-| `get_actor_details` | Read HP, AC, abilities and level for a known actor ID. In dual mode it adds prepared AC, max HP and a **Saving Throws** line from the bridge. | Not a complete biography or owned-inventory listing. In Socket.IO mode, non-flat AC, character max HP and save totals print as unavailable ([ADR-012](../adrs/0012-derived-values-from-source-data.md)). |
+| `search_actors` | Find world actors by name/type; summarize level (CR for NPCs) and HP. In dual mode, max HP comes from the bridge. | Text output does **not** include actor IDs. |
+| `get_actor_details` | Read HP, AC, abilities and level (CR for NPCs) for a known actor ID. In dual mode it adds prepared AC, max HP and a **Saving Throws** line from the bridge. | Not a complete biography or owned-inventory listing. In Socket.IO mode, non-flat AC, character max HP and save totals print as unavailable ([ADR-012](../adrs/0012-derived-values-from-source-data.md)). |
 | `search_items` | Find world-level items by name/type. | Not actor-owned items or packs; the rarity filter applies only in the deprecated REST-only mode. |
 | `search_compendium` | Search enabled compendium packs with filters and cursors. | **Needs the REST bridge** (dual or REST-only mode); hidden in Socket.IO mode. Read-only. Blocked on the bridge's missing compendium route (see above). |
 | `get_scene_info` | Read current or specified scene's metadata. | Does not report walls, token coordinates or grid details; does not switch/edit scenes. |
