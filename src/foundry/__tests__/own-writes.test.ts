@@ -82,10 +82,15 @@ describe('own writes (#323)', () => {
       { result: [] },
     );
 
-    const named = { _id: ITEM, name: 'Sword', type: 'weapon' };
-    expect(await client.updateActorItem(ACTOR, ITEM, { quantity: 3 })).toEqual(named);
-    // Nothing changed, so nothing is listed.
-    expect(await client.updateActorItem(ACTOR, ITEM, { quantity: 3 })).toEqual(named);
+    const named = { name: 'Sword', type: 'weapon' };
+    expect(await client.updateActorItem(ACTOR, ITEM, { quantity: 3 })).toEqual({
+      changed: true,
+      ...named,
+    });
+    expect(await client.updateActorItem(ACTOR, ITEM, { quantity: 3 })).toEqual({
+      changed: false,
+      ...named,
+    });
   });
 
   it('applies every entry of a v14 { results } acknowledgement', async () => {

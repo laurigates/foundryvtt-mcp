@@ -1830,13 +1830,14 @@ export class FoundryClient {
    * @param itemId - 16-char alphanumeric item document id
    * @param patch - shallow/nested JSON merge patch applied to `item.system`
    * @returns the item's id, with its name and type when the snapshot holds the
-   *   item: Foundry answers an update with the changed fields only
+   *   item: Foundry answers an update with the changed fields only. `changed` is
+   *   false when it listed no document: nothing differed, or a hook refused it.
    */
   async updateActorItem(
     actorId: string,
     itemId: string,
     patch: Record<string, unknown>,
-  ): Promise<Pick<FoundryItem, '_id'> & Partial<Pick<FoundryItem, 'name' | 'type'>>> {
+  ): Promise<{ changed: boolean; name?: string; type?: string }> {
     this.assertWriteable();
     if (!FOUNDRY_ID_PATTERN.test(actorId)) {
       throw new Error(`Invalid actorId format: ${actorId}`);
@@ -1844,7 +1845,7 @@ export class FoundryClient {
     if (!FOUNDRY_ID_PATTERN.test(itemId)) {
       throw new Error(`Invalid itemId format: ${itemId}`);
     }
-    await this.modifyDocument('Item', 'update', {
+    const result = await this.modifyDocument('Item', 'update', {
       updates: [{ _id: itemId, system: patch }],
       parentUuid: `Actor.${actorId}`,
       diff: true,
@@ -1853,7 +1854,8 @@ export class FoundryClient {
     const item = this.worldData?.actors
       .find((actor) => actor._id === actorId)
       ?.items?.find((owned) => owned._id === itemId);
-    return item ? { _id: itemId, name: item.name, type: item.type } : { _id: itemId };
+    const changed = result.length > 0;
+    return item ? { changed, name: item.name, type: item.type } : { changed };
   }
 
   /**

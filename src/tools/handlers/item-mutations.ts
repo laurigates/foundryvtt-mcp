@@ -97,19 +97,19 @@ export async function handleUpdateActorItem(
   }
 
   return withToolError('update item', async () => {
-    const { name, type } = await foundryClient.updateActorItem(actorId, itemId, patch);
+    const { changed, name, type } = await foundryClient.updateActorItem(actorId, itemId, patch);
     const itemLine = name === undefined ? '' : `\n**Item:** ${name} (${type})`;
 
     return {
       content: [
         {
           type: 'text',
-          text: `⚔️ **Item Updated**
+          text: `${changed ? '⚔️ **Item Updated**' : '⚠️ **Item Not Changed:** Foundry reported no change. The values may already be set, or a hook on the server refused the update.'}
 **Actor:** ${actorId}${itemLine}
 **Item ID:** ${itemId}
-**Patched keys:** ${Object.keys(patch).join(', ') || '(none)'}
+**Patch keys:** ${Object.keys(patch).join(', ') || '(none)'}
 
-_JSON merge patch applied to item.system. Canonical target: D&D 5e v4+ activity schema (e.g. activities.{id}.consumption.targets)._`,
+_The patch is relative to item.system. Canonical target: D&D 5e v4+ activity schema (e.g. activities.{id}.consumption.targets)._`,
         },
       ],
     };

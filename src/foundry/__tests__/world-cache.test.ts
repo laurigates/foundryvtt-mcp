@@ -155,6 +155,26 @@ describe('applyDocumentBroadcast — top-level documents', () => {
     expect(world.combats[0]).not.toHaveProperty('round');
   });
 
+  it('applies the operators v14 sends for a deletion and a replacement', () => {
+    const world = buildWorldData();
+    const update = (system: Record<string, unknown>) =>
+      applyDocumentBroadcast(world, {
+        type: 'Actor',
+        action: 'update',
+        result: [{ _id: ACTOR_ID, system }],
+      });
+    update({ activities: { abc: { type: 'damage' }, def: { type: 'heal', uses: 1 } } });
+
+    update({
+      activities: {
+        abc: { __$OPERATOR$__: 'ForcedDeletion' },
+        def: { __$OPERATOR$__: 'ForcedReplacement', value: { type: 'save' } },
+      },
+    });
+
+    expect(world.actors[0].system.activities).toEqual({ def: { type: 'save' } });
+  });
+
   it('follows flattened paths instead of storing them as field names', () => {
     const world = buildWorldData();
     applyDocumentBroadcast(world, {
