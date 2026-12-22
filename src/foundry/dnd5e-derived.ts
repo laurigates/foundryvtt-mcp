@@ -29,7 +29,11 @@ export function characterClassLevel(items: WorldItem[] | undefined): number | un
   return levels.length > 0 ? levels.reduce((sum, n) => sum + n, 0) : undefined;
 }
 
-/** dnd5e proficiency bonus for a character level: `floor((level - 1) / 4) + 2`. */
+/**
+ * dnd5e proficiency bonus for a character level, `floor((level - 1) / 4) + 2`.
+ * An NPC's follows the same steps from its challenge rating, with every CR
+ * below 1 counting as 1.
+ */
 export function proficiencyBonus(level: number): number {
   return Math.floor((level - 1) / 4) + 2;
 }
