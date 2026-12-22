@@ -193,6 +193,9 @@ async function testConnection() {
       console.log(
         '   1. Get the module and bridge server from https://github.com/laurigates/foundryvtt-local-rest-api',
       );
+      console.log(
+        '      (module manifest URL: .../releases/latest/download/module.json under that address)',
+      );
       console.log('   2. Enable the module, turn on its REST API and copy the API key');
       console.log(
         '   3. Start the bridge server (port 3030) and keep a Gamemaster logged in through a browser',

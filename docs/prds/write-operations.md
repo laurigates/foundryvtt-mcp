@@ -1,6 +1,6 @@
 # PRD-003: Write Operations — Game State Mutation
 
-**Status**: Planned
+**Status**: Partly implemented (FR-018 and FR-021 complete, FR-019 and FR-022 partial; see `docs/blueprint/feature-tracker.json`)
 **Created**: 2026-03-12
 **Source**: docs/blueprint/feature-tracker.json (FR-018 through FR-024)
 **Confidence**: 8/10

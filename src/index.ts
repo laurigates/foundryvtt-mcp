@@ -32,6 +32,7 @@ import {
 import { config } from './config/index.js';
 import { DiagnosticsClient } from './diagnostics/client.js';
 import { FoundryClient, type FoundryClientConfig } from './foundry/client.js';
+import { onFirstTrigger } from './shutdown.js';
 import type { ToolAvailability } from './tools/index.js';
 import {
   assertResourceAvailable,
@@ -243,17 +244,21 @@ async function main(): Promise<void> {
   process.stderr.write('🎲 FoundryVTT MCP Server starting...\n');
 
   // Handle graceful shutdown
-  process.on('SIGINT', async () => {
-    logger.info('Received SIGINT, shutting down gracefully...');
+  const shutdownAndExit = onFirstTrigger(async (reason) => {
+    logger.info(`${reason}, shutting down gracefully...`);
     await server.shutdown();
     process.exit(0);
   });
 
-  process.on('SIGTERM', async () => {
-    logger.info('Received SIGTERM, shutting down gracefully...');
-    await server.shutdown();
-    process.exit(0);
-  });
+  process.on('SIGINT', () => shutdownAndExit('Received SIGINT'));
+  process.on('SIGTERM', () => shutdownAndExit('Received SIGTERM'));
+
+  // The MCP stdio transport ends a session by closing the server's stdin (#317).
+  // StdioServerTransport does not watch for it, and an open Socket.IO connection
+  // keeps the process alive. Stdin is only read once the transport is connected,
+  // so a close during startup is acted on right after it.
+  process.stdin.once('end', () => shutdownAndExit('Stdin closed'));
+  process.stdin.once('close', () => shutdownAndExit('Stdin closed'));
 
   process.on('uncaughtException', (error) => {
     logger.error('Uncaught exception:', error);
