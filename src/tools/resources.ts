@@ -64,7 +64,8 @@ export const resourceDefinitions = [
   {
     uri: 'foundry://system/diagnostics',
     name: 'System Diagnostics',
-    description: 'System health and diagnostic information (requires REST API module)',
+    description:
+      'System health and diagnostic information (requires the REST bridge: FOUNDRY_API_KEY and FOUNDRY_REST_URL)',
     mimeType: 'application/json',
   },
 ];
