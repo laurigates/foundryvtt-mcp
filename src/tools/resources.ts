@@ -1,6 +1,16 @@
 /**
- * Resource definitions for FoundryVTT MCP Server
+ * Resource definitions for FoundryVTT MCP Server, and which of them a
+ * transport mode offers.
+ *
+ * Like tools (see availability.ts), a resource is offered when the mode
+ * configures a source for its primary capability in `RESOURCE_CAPABILITIES`.
+ * One without a source is left out of resources/list and a direct read is
+ * rejected with the reason: an empty list would read as an empty world (#333).
  */
+
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { RESOURCE_CAPABILITIES, sourceOrder } from '../foundry/capabilities.js';
+import type { TransportMode } from '../foundry/transport.js';
 
 export const resourceDefinitions = [
   {
@@ -62,4 +72,36 @@ export const resourceDefinitions = [
 
 export function getAllResources() {
   return resourceDefinitions;
+}
+
+/** Whether a resource belongs in resources/list and can be read in this mode. */
+export function isResourceAvailable(uri: string, transport: TransportMode): boolean {
+  const primary = RESOURCE_CAPABILITIES[uri]?.[0];
+  return primary !== undefined && sourceOrder(primary, transport).length > 0;
+}
+
+/** The resources that the configured MCP server can meaningfully offer. */
+export function getAvailableResources(transport: TransportMode): typeof resourceDefinitions {
+  return resourceDefinitions.filter((resource) => isResourceAvailable(resource.uri, transport));
+}
+
+/**
+ * The ReadResource gate: returns when `uri` may be read, throws otherwise.
+ *
+ * @throws McpError `InvalidParams` for an unknown resource, `InvalidRequest`
+ *   with the reason for one this mode cannot serve.
+ */
+export function assertResourceAvailable(uri: string, transport: TransportMode): void {
+  if (RESOURCE_CAPABILITIES[uri] === undefined) {
+    throw new McpError(ErrorCode.InvalidParams, `Unknown resource URI: ${uri}`);
+  }
+  if (isResourceAvailable(uri, transport)) {
+    return;
+  }
+  throw new McpError(
+    ErrorCode.InvalidRequest,
+    transport === 'rest'
+      ? `Resource "${uri}" requires the Socket.IO transport and is unavailable in REST mode.`
+      : `Resource "${uri}" requires the REST bridge (FOUNDRY_API_KEY with FOUNDRY_REST_URL) and is unavailable in Socket.IO mode.`,
+  );
 }

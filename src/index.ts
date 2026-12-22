@@ -34,8 +34,9 @@ import { DiagnosticsClient } from './diagnostics/client.js';
 import { FoundryClient, type FoundryClientConfig } from './foundry/client.js';
 import type { ToolAvailability } from './tools/index.js';
 import {
+  assertResourceAvailable,
   assertToolAvailable,
-  getAllResources,
+  getAvailableResources,
   getAvailableTools,
   routeResourceRequest,
   routeToolRequest,
@@ -132,10 +133,12 @@ class FoundryMCPServer {
 
     // List available resources
     this.server.setRequestHandler(ListResourcesRequestSchema, async () => {
-      logger.info('Listing available resources');
-      return {
-        resources: getAllResources(),
-      };
+      const availableResources = getAvailableResources(this.toolAvailability.transport);
+      logger.info('Listing available resources', {
+        transport: this.toolAvailability.transport,
+        count: availableResources.length,
+      });
+      return { resources: availableResources };
     });
 
     // Handle tool calls
@@ -175,6 +178,7 @@ class FoundryMCPServer {
       logger.info('Reading resource', { uri });
 
       try {
+        assertResourceAvailable(uri, this.toolAvailability.transport);
         return await routeResourceRequest(uri, this.foundryClient, this.diagnosticsClient);
       } catch (error) {
         logger.error('Resource read failed:', error);

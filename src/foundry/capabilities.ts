@@ -1,10 +1,11 @@
 /**
  * Per-capability source selection: the one table that says which source can
  * serve each kind of data, which one is preferred, and which capabilities each
- * MCP tool depends on.
+ * MCP tool and resource depends on.
  *
  * `FoundryClient` reads it to route a read to a source and fall back, and
- * `tools/availability.ts` reads it to decide which tools a mode can offer.
+ * `tools/availability.ts` and `tools/resources.ts` read it to decide which tools
+ * and resources a mode can offer.
  *
  * Sources:
  * - `socket`: the Socket.IO session — the `worldData` snapshot kept live by
@@ -116,6 +117,24 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
   set_initiative: ['writes'],
   move_token: ['writes'],
   apply_status_effect: ['writes'],
+};
+
+/**
+ * The capabilities each MCP resource depends on, read the same way as
+ * {@link TOOL_CAPABILITIES}. A resource missing here is hidden (see
+ * tools/resources.ts).
+ */
+export const RESOURCE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> = {
+  'foundry://actors': ['actors', 'actor-derived'],
+  'foundry://items': ['items'],
+  // The list comes from the snapshot only; the bridge serves just the current scene.
+  'foundry://scenes': ['world-snapshot'],
+  'foundry://scenes/current': ['scenes'],
+  'foundry://journals': ['world-snapshot'],
+  'foundry://users': ['world-snapshot'],
+  'foundry://combat': ['world-snapshot'],
+  'foundry://world/settings': ['world-info'],
+  'foundry://system/diagnostics': ['system-health'],
 };
 
 const MODE_SOURCES: Readonly<Record<TransportMode, ReadonlySet<DataSource>>> = {

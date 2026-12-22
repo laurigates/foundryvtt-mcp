@@ -118,21 +118,21 @@ The following tools **are implemented and routed**. Every write is gated by `FOU
 
 ## MCP resources (9)
 
-All nine resources are listed in every mode. The source columns are copied from `RESOURCE_MATRIX` in `src/tools/__tests__/capability-matrix.test.ts`, which observes them by reading each resource through a `FoundryClient` with Socket.IO and the bridge mocked. `socket` means the answer comes from the world snapshot, `rest GET <route>` that the bridge was asked for that route, and `none` that neither answered: the resource returns an empty list or an unavailable message.
+`resources/list` leaves out the resources a mode has no source for (`hidden`), and a direct read is rejected with the reason. The source columns are copied from `RESOURCE_MATRIX` in `src/tools/__tests__/capability-matrix.test.ts`, which observes them by reading each resource through a `FoundryClient` with Socket.IO and the bridge mocked. `socket` means the answer comes from the world snapshot, `rest GET <route>` that the bridge was asked for that route.
 
 | Resource URI | Contents | `socket` | `dual` | `rest` (deprecated) |
 | --- | --- | --- | --- | --- |
 | `foundry://actors` | First 100 actor summaries, IDs and total count. | socket | socket + rest GET /api/actors | rest GET /api/actors |
 | `foundry://items` | First 100 world item summaries, IDs and total count. | socket | socket | rest GET /api/items |
-| `foundry://scenes` | Scene IDs, names, active state. | socket | socket | none |
+| `foundry://scenes` | Scene IDs, names, active state. | socket | socket | hidden |
 | `foundry://scenes/current` | Current scene details or no-active-scene message. | socket | socket | rest GET /api/scenes/current |
-| `foundry://journals` | Journal IDs, names and page counts. | socket | socket | none |
-| `foundry://users` | Users and activity. | socket | socket | none |
-| `foundry://combat` | Active combat with combatants sorted by initiative. | socket | socket | none |
+| `foundry://journals` | Journal IDs, names and page counts. | socket | socket | hidden |
+| `foundry://users` | Users and activity. | socket | socket | hidden |
+| `foundry://combat` | Active combat with combatants sorted by initiative. | socket | socket | hidden |
 | `foundry://world/settings` | World/system metadata. | socket | socket | rest GET /api/world |
-| `foundry://system/diagnostics` | Bridge diagnostics or unavailable notice. | none | rest GET /api/diagnostics/health | rest GET /api/diagnostics/health |
+| `foundry://system/diagnostics` | Bridge diagnostics or unavailable notice. | hidden | rest GET /api/diagnostics/health | rest GET /api/diagnostics/health |
 
-REST-only mode lists the scenes, journals, users and combat resources and then returns empty data (#333). The bridge routes `/api/scenes/current` correctly (a60decf on the module's `feat/v14-port`; on its `main` since its PR #3), so `foundry://scenes/current` in REST-only mode is not affected by laurigates/foundryvtt-local-rest-api#6, whose scenes item is stale.
+The bridge routes `/api/scenes/current` correctly (a60decf on the module's `feat/v14-port`; on its `main` since its PR #3), so `foundry://scenes/current` in REST-only mode is not affected by laurigates/foundryvtt-local-rest-api#6, whose scenes item is stale.
 
 ## Fields one transport reports and the other does not
 
@@ -177,6 +177,6 @@ Three tests fail when the difference between the modes changes, and each failure
 - Implemented tool handlers: [`src/tools/handlers/`](../../src/tools/handlers)
 - Reads, fallback, write gating and socket mutations: [`src/foundry/client.ts`](../../src/foundry/client.ts)
 - Bridge response mapping: [`src/foundry/rest-mappers.ts`](../../src/foundry/rest-mappers.ts)
-- Resource names: [`src/tools/resources.ts`](../../src/tools/resources.ts)
+- Resource names and availability gate: [`src/tools/resources.ts`](../../src/tools/resources.ts)
 - Resource payloads and truncation: [`src/tools/handlers/resources.ts`](../../src/tools/handlers/resources.ts)
 - Environment variables: [`src/config/index.ts`](../../src/config/index.ts)
