@@ -1,5 +1,8 @@
+import { ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
+import { TOOL_CAPABILITIES } from '../../foundry/capabilities.js';
 import {
+  assertToolAvailable,
   checkToolAvailability,
   getAvailableTools,
   isToolAvailable,
@@ -117,7 +120,7 @@ describe('CallTool availability gate', () => {
     expect(checkToolAvailability('roll_dice', restReadOnly).status).toBe('available');
   });
 
-  it('returns unknown for a name absent from the table so the router keeps "Unknown tool"', () => {
+  it('returns unknown for a name absent from the table so it is not reported as unavailable', () => {
     expect(checkToolAvailability('no_such_tool', socketWritable)).toEqual({ status: 'unknown' });
     expect(checkToolAvailability('no_such_tool', restReadOnly)).toEqual({ status: 'unknown' });
   });
@@ -148,6 +151,61 @@ describe('CallTool availability gate', () => {
 
   it('allows a write tool only with Socket.IO transport and the write opt-in', () => {
     expect(checkToolAvailability('move_token', socketWritable).status).toBe('available');
+  });
+});
+
+describe('assertToolAvailable (#299)', () => {
+  const MODES = [
+    socketReadOnly,
+    socketWritable,
+    restReadOnly,
+    restWriteFlag,
+    dualReadOnly,
+    dualWritable,
+  ];
+
+  const isCallable = (name: string, availability: ToolAvailability): boolean => {
+    try {
+      assertToolAvailable(name, availability);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  it('lets a call through exactly when tools/list offers the tool, in every mode', () => {
+    for (const availability of MODES) {
+      const listed = names(availability);
+      const callable = getAllTools()
+        .map((tool) => tool.name)
+        .filter((name) => isCallable(name, availability));
+      expect(callable, JSON.stringify(availability)).toEqual(listed);
+    }
+  });
+
+  it('rejects a name missing from the capability table, even one the router handles', () => {
+    const table = TOOL_CAPABILITIES as Record<string, unknown>;
+    const saved = table.move_token;
+    delete table.move_token;
+    try {
+      expect(() => assertToolAvailable('move_token', dualWritable)).toThrow(
+        expect.objectContaining({
+          code: ErrorCode.MethodNotFound,
+          message: expect.stringContaining('Unknown tool: move_token'),
+        }),
+      );
+    } finally {
+      table.move_token = saved;
+    }
+  });
+
+  it('rejects a blocked tool with its reason', () => {
+    expect(() => assertToolAvailable('move_token', socketReadOnly)).toThrow(
+      expect.objectContaining({
+        code: ErrorCode.InvalidRequest,
+        message: expect.stringContaining('FOUNDRY_WRITE_ENABLED=true'),
+      }),
+    );
   });
 });
 
