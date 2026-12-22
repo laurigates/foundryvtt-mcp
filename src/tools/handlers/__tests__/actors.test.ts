@@ -97,6 +97,26 @@ describe('handleSearchActors', () => {
     expect(text).toContain('**Wounded** (character) - Level 3 - HP: 20/Unknown');
   });
 
+  it.each([
+    [0.125, '1/8'],
+    [0.5, '1/2'],
+    [0, '0'],
+    [12, '12'],
+  ])('shows CR %d as CR %s instead of an unknown level', async (cr, shown) => {
+    const goblin = buildActor({ name: 'Goblin', type: 'npc', level: undefined, cr });
+    const client = {
+      searchActors: vi.fn().mockResolvedValue({ actors: [goblin], total: 1, page: 1, limit: 10 }),
+      getActor: vi.fn().mockResolvedValue(goblin),
+    } as unknown as FoundryClient;
+
+    const list = getText(await handleSearchActors({}, client));
+    const details = getText(await handleGetActorDetails({ actorId: 'a2' }, client));
+
+    expect(list).toContain(`**Goblin** (npc) - CR ${shown} - HP`);
+    expect(details).toContain(`**CR:** ${shown}`);
+    expect(list + details).not.toContain('Level');
+  });
+
   it('passes through type filter when supplied', async () => {
     const searchResult: ActorSearchResult = { actors: [], total: 0, page: 1, limit: 5 };
     const client = {
