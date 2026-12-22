@@ -10,10 +10,12 @@
  * the `modifyDocument` event. This module turns one such broadcast into an
  * in-place edit of the cached snapshot.
  *
+ * FoundryVTT does not broadcast a write back to the socket that made it, so
+ * `client.ts` feeds the acknowledgement of its own writes through here too (#323).
+ *
  * **Idempotent by construction.** `create` upserts by `_id` rather than pushing,
- * and `delete` tolerates an id that is already gone. So it does not matter
- * whether FoundryVTT echoes a client's own writes back to it — applying the same
- * broadcast twice lands on the same state as applying it once.
+ * and `delete` tolerates an id that is already gone, so applying the same change
+ * twice lands on the same state as applying it once.
  */
 
 import { z } from 'zod';
@@ -55,6 +57,7 @@ const TOP_LEVEL_COLLECTIONS: Record<string, keyof WorldData> = {
 const EMBEDDED_COLLECTIONS: Record<string, Record<string, string>> = {
   Actor: { Item: 'items', ActiveEffect: 'effects' },
   Scene: { Token: 'tokens', AmbientLight: 'lights', Wall: 'walls', Drawing: 'drawings' },
+  JournalEntry: { JournalEntryPage: 'pages' },
   Combat: { Combatant: 'combatants' },
   Item: { ActiveEffect: 'effects' },
 };
@@ -155,7 +158,8 @@ function sanitize(doc: Record<string, unknown>): Record<string, unknown> {
 
 /**
  * Recursively merges `patch` into `target`, matching FoundryVTT's own update
- * semantics: keys merge, `null` deletes, arrays replace wholesale.
+ * semantics: keys merge, arrays replace wholesale, `-=key` deletes `key`.
+ * `null` is a value (an unrolled initiative, a combat with no current turn).
  *
  * Prototype-polluting keys are dropped rather than merged (see
  * {@link FORBIDDEN_KEYS}).
@@ -165,8 +169,20 @@ function mergePatch(target: Record<string, unknown>, patch: Record<string, unkno
     if (FORBIDDEN_KEYS.has(key)) {
       continue;
     }
-    if (value === null) {
-      delete target[key];
+    const dot = key.indexOf('.');
+    if (dot > 0) {
+      // A flattened path (`system.attributes.hp.value`), which Foundry's update
+      // objects allow: descend instead of storing the path as a field name.
+      const head = key.slice(0, dot);
+      if (!FORBIDDEN_KEYS.has(head)) {
+        const nested = isRecord(target[head]) ? target[head] : {};
+        mergePatch(nested, { [key.slice(dot + 1)]: value });
+        target[head] = nested;
+      }
+      continue;
+    }
+    if (key.startsWith('-=')) {
+      delete target[key.slice(2)];
       continue;
     }
     if (isRecord(value) && isRecord(target[key])) {
