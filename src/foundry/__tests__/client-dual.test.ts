@@ -286,44 +286,46 @@ describe('FoundryClient dual transport', () => {
       const timeout = () =>
         Object.assign(new Error('timeout of 15000ms exceeded'), { code: 'ECONNABORTED' });
 
+      /** A client whose connect probe timed out, and whose status check runs `status`. */
       async function connectWithTimeout(status: () => Promise<unknown>) {
         const { client } = await connectDual(async () => {
           throw timeout();
         });
-        rest.get.mockClear();
-        rest.get.mockImplementation(async (url: string) => {
-          expect(url).toBe('/api/status');
-          // What the real response interceptor does on the check's own outcome.
-          const interceptor = rest.interceptors.response.use.mock.calls[0];
-          try {
-            return interceptor?.[0](await status());
-          } catch (error) {
-            return interceptor?.[1](error);
-          }
-        });
+        vi.mocked(axios).get = vi.fn(status) as unknown as typeof axios.get;
         return client;
       }
 
-      it.each([
-        ['a 200', async () => ({ data: { foundry: { connected: true } } })],
-        [
-          'an HTTP error',
-          async () => {
-            throw httpFailure(404);
-          },
-        ],
-      ])('reports a bridge that answers its status route with %s as up', async (_name, status) => {
-        const client = await connectWithTimeout(status);
+      it('reports a bridge that answers its status route as up', async () => {
+        const client = await connectWithTimeout(async () => ({ status: 200, data: {} }));
         expect(client.getConnectionReport().rest.state).toBe('unreachable');
 
         await client.checkUnansweredRest();
 
+        // Any HTTP status is an answer; the key is not sent to this open route.
+        const [url, options] = vi.mocked(axios.get).mock.calls[0] ?? [];
+        expect(url).toBe('/api/status');
+        expect(options?.baseURL).toBe(BRIDGE_URL);
+        expect(options?.validateStatus?.(404)).toBe(true);
+        expect(JSON.stringify(options)).not.toContain('api-key');
         const report = client.getConnectionReport().rest;
         expect(report.state).toBe('no-foundry-answer');
         expect(report.reachable).toBe(true);
         expect(report.lastError).toBe('ECONNABORTED: timeout of 15000ms exceeded');
         // The wait it would cost again is unchanged, so the pause stays.
         expect(report.paused?.[0]?.scope).toBe('bridge');
+      });
+
+      it('leaves the outcome of a request that finished during the check alone', async () => {
+        const client = await connectWithTimeout(async () => {
+          // What the response interceptor does when another request succeeds.
+          rest.interceptors.response.use.mock.calls[0]?.[0]({ data: {} });
+          return { status: 200, data: {} };
+        });
+        await client.checkUnansweredRest();
+
+        const report = client.getConnectionReport().rest;
+        expect(report.state).toBe('ok');
+        expect(report.lastError).toBeUndefined();
       });
 
       it('keeps a bridge that does not answer its status route unreachable', async () => {
@@ -341,15 +343,15 @@ describe('FoundryClient dual transport', () => {
         const refused = await connectDual(async () => {
           throw transportFailure();
         });
-        rest.get.mockClear();
+        vi.mocked(axios).get = vi.fn();
         await refused.client.checkUnansweredRest();
-        expect(rest.get).not.toHaveBeenCalled();
+        expect(axios.get).not.toHaveBeenCalled();
         expect(refused.client.getConnectionReport().rest.state).toBe('unreachable');
 
         const healthy = await connectDual();
-        rest.get.mockClear();
+        vi.mocked(axios).get = vi.fn();
         await healthy.client.checkUnansweredRest();
-        expect(rest.get).not.toHaveBeenCalled();
+        expect(axios.get).not.toHaveBeenCalled();
       });
     });
 
