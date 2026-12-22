@@ -1425,14 +1425,14 @@ export class FoundryClient {
       action,
       operation: { broadcast: true, pack: null, modifiedTime: Date.now(), ...operation },
     };
-    const ack = ModifyDocumentAckSchema.safeParse(
-      await this.emitWithAck<unknown>('modifyDocument', request),
-    );
+    const rawAck = await this.emitWithAck<unknown>('modifyDocument', request);
+    const ack = ModifyDocumentAckSchema.safeParse(rawAck);
     if (!ack.success) {
       throw new Error(`Unrecognized modifyDocument acknowledgement for ${action} ${type}`);
     }
     const responses: DocumentSocketResponse[] =
       'results' in ack.data ? ack.data.results : [ack.data];
+    this.applyOwnWriteToCache(request, rawAck);
     const failed = responses.find((response) => response.error);
     if (failed?.error) {
       throw new Error(
@@ -1441,6 +1441,40 @@ export class FoundryClient {
     }
     const primary = responses.find((response) => !response.sideEffect);
     return primary?.result ?? [];
+  }
+
+  /**
+   * Applies a write's acknowledgement to `worldData` (#323). Foundry excludes
+   * the requesting socket from the broadcast, so the ack is the only copy of
+   * our own change, side effects included. Runs before the error check: one
+   * rejected entry does not undo the entries that succeeded.
+   *
+   * An entry that leaves out its type, action or parent takes them from the
+   * request, unless it is a side effect, which concerns some other document.
+   */
+  private applyOwnWriteToCache(
+    request: { type: string; action: string; operation: Record<string, unknown> },
+    rawAck: unknown,
+  ): void {
+    const entries = isRecord(rawAck) && Array.isArray(rawAck.results) ? rawAck.results : [rawAck];
+    for (const entry of entries) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const broadcast = parseDocumentBroadcast(
+        entry.sideEffect === true
+          ? entry
+          : {
+              ...entry,
+              type: request.type,
+              action: request.action,
+              operation: request.operation,
+            },
+      );
+      if (broadcast) {
+        this.applyBroadcastToCache(broadcast);
+      }
+    }
   }
 
   // ==========================================================================
