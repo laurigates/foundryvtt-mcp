@@ -486,8 +486,8 @@ export class FoundryClient {
   private reloginTimer: ReturnType<typeof setTimeout> | undefined;
   private reloginAttempts = 0;
   private reloginError: string | undefined;
-  /** The re-login in flight, shared by every caller. */
-  private relogin: Promise<void> | undefined;
+  /** The login in flight, shared by every caller. */
+  private pendingLogin: Promise<void> | undefined;
   /** Bumped by connect() and disconnect() so an older re-login cannot publish. */
   private connectionGeneration = 0;
   /**
@@ -704,7 +704,8 @@ export class FoundryClient {
     }
 
     this.cancelRecovery();
-    await this.login(++this.connectionGeneration);
+    this.connectionGeneration++;
+    await this.loginOnce();
 
     if (this.mode === 'dual') {
       await this.probeRestAugment();
@@ -1119,7 +1120,7 @@ export class FoundryClient {
   /** Background re-login; a failure schedules the next attempt. Never throws. */
   private startRelogin(reason: string): void {
     logger.warn('FoundryVTT session lost — logging in again', { reason });
-    this.reloginOnce().catch((error: unknown) => {
+    this.loginOnce().catch((error: unknown) => {
       logger.warn('Re-login to FoundryVTT failed', {
         error: error instanceof Error ? error.message : String(error),
       });
@@ -1127,20 +1128,25 @@ export class FoundryClient {
   }
 
   /**
-   * One re-login attempt, shared while in flight. On failure the next one is
-   * scheduled, except after a rejected password (HTTP 401), which a retry
-   * cannot fix: `refresh_world_data` then tries again on request.
+   * One login attempt, shared while in flight. If it fails and leaves a client
+   * that was connected before without a live session, the next attempt is
+   * scheduled. That holds for an explicit connect() too, e.g. a connection test
+   * during an outage. A first connect() only reports its failure, and a
+   * rejected password (HTTP 401) is not retried, because a retry cannot fix it:
+   * `refresh_world_data` then tries again on request.
    */
-  private reloginOnce(): Promise<void> {
-    if (this.relogin) {
-      return this.relogin;
+  private loginOnce(): Promise<void> {
+    if (this.pendingLogin) {
+      return this.pendingLogin;
     }
     clearTimeout(this.sessionTimer);
     clearTimeout(this.reloginTimer);
     const generation = this.connectionGeneration;
     const attempt = this.login(generation)
       .catch((error: unknown) => {
-        if (generation === this.connectionGeneration) {
+        const lost = this.worldData !== null && !this.isConnected();
+        if (generation === this.connectionGeneration && lost) {
+          this.sessionUnconfirmed = true;
           this.reloginError = error instanceof Error ? error.message : String(error);
           if (!this.reloginError.includes('(HTTP 401)')) {
             const delay = Math.min(
@@ -1154,22 +1160,24 @@ export class FoundryClient {
         throw error;
       })
       .finally(() => {
-        if (this.relogin === attempt) {
-          this.relogin = undefined;
+        if (this.pendingLogin === attempt) {
+          this.pendingLogin = undefined;
         }
       });
-    this.relogin = attempt;
+    this.pendingLogin = attempt;
     return attempt;
   }
 
-  /** Stops every pending session check and re-login. */
+  /**
+   * Stops every pending session check and re-login. `sessionUnconfirmed` stays:
+   * only a confirmed session or an explicit disconnect() ends that state.
+   */
   private cancelRecovery(): void {
     clearTimeout(this.sessionTimer);
     clearTimeout(this.reloginTimer);
-    this.relogin = undefined;
+    this.pendingLogin = undefined;
     this.reloginAttempts = 0;
     this.reloginError = undefined;
-    this.sessionUnconfirmed = false;
   }
 
   private onSocketDisconnect = (reason?: unknown): void => {
@@ -1207,6 +1215,7 @@ export class FoundryClient {
   async disconnect(): Promise<void> {
     this.connectionGeneration++;
     this.cancelRecovery();
+    this.sessionUnconfirmed = false;
     this.detachSocket();
     this.worldData = null;
     this.worldDataStale = false;
@@ -1275,7 +1284,7 @@ export class FoundryClient {
    */
   async refreshWorldData(): Promise<void> {
     if (this.sessionUnconfirmed) {
-      await this.reloginOnce();
+      await this.loginOnce();
       return;
     }
     const socket = this.socket;

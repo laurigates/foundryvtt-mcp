@@ -260,6 +260,52 @@ describe('reconnect (#347)', () => {
     expect(authenticateFoundry).toHaveBeenCalledTimes(3);
   });
 
+  it('stays unauthenticated and keeps retrying when a connection test fails', async () => {
+    const dead = fakeSocket(world('old'));
+    const client = await connectOn(dead);
+    vi.mocked(authenticateFoundry).mockRejectedValue(new Error('world not started'));
+    dropAndReconnect(dead);
+    dead.fire('session', null);
+    await flush();
+
+    await expect(client.testConnection()).rejects.toThrow('world not started');
+
+    await expect(client.endCombat('combat0000000001')).rejects.toThrow('active Socket.IO');
+    expect(client.getConnectionReport().socket.unauthenticated).toBe(true);
+    const fresh = fakeSocket(world('restarted'));
+    vi.mocked(authenticateFoundry).mockResolvedValue({ session: 'session-2', userId: 'user' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    fresh.fire('session', { userId: 'user' });
+    await flush();
+    expect(client.isConnected()).toBe(true);
+  });
+
+  it('leaves a live connection alone when a second login fails', async () => {
+    const socket = fakeSocket(world('old'));
+    const client = await connectOn(socket);
+    vi.mocked(authenticateFoundry).mockRejectedValue(new Error('refused'));
+
+    await expect(client.testConnection()).rejects.toThrow('refused');
+    await vi.advanceTimersByTimeAsync(3_600_000);
+
+    expect(client.isConnected()).toBe(true);
+    expect(authenticateFoundry).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not schedule retries after a failed first connect', async () => {
+    vi.mocked(authenticateFoundry).mockRejectedValue(new Error('refused'));
+    const client = new FoundryClient({
+      baseUrl: 'http://localhost:30000',
+      username: 'gm',
+      password: 'secret',
+    });
+
+    await expect(client.connect()).rejects.toThrow('refused');
+    await vi.advanceTimersByTimeAsync(3_600_000);
+
+    expect(authenticateFoundry).toHaveBeenCalledTimes(1);
+  });
+
   it('does not reconnect after an explicit disconnect during a re-login', async () => {
     const dead = fakeSocket(world('old'));
     const client = await connectOn(dead);
