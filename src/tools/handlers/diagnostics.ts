@@ -275,7 +275,7 @@ ${performanceLines.join('\n')}
 - **Buffer:** ${logs.bufferSize} entries
 - **Recent Errors:** ${logs.recentErrors}
 - **Recent Warnings:** ${logs.recentWarnings}
-- **Error Rate:** ${logs.errorRate}%`,
+- **Error Rate:** ${(logs.errorRate * 100).toFixed(1)}%`,
         },
       ],
     };
@@ -392,11 +392,14 @@ function formatConnectionReport(report: ConnectionReport): string {
     ? 'not used'
     : report.socket.connected
       ? '✅ Connected'
-      : '❌ Disconnected';
+      : report.socket.unauthenticated
+        ? '⚠️ Reconnected, not authenticated: logging in again'
+        : '❌ Disconnected';
+  const relogin = report.socket.reloginError;
 
   const lines = [
     `**Transport:** ${TRANSPORT_LABELS[report.mode]}`,
-    `**Socket.IO:** ${socket}`,
+    `**Socket.IO:** ${socket}${relogin === undefined ? '' : ` (last re-login failed: ${relogin})`}`,
     `**REST bridge:** ${report.rest.configured ? formatRestState(report.rest) : 'not configured'}`,
   ];
   const paused = report.rest.paused ?? [];
