@@ -42,11 +42,15 @@ describe('source selection per mode', () => {
     ['actor-derived', 'socket', ['socket']],
     ['actor-derived', 'rest', ['rest']],
     // Base actor data stays on the Socket.IO snapshot when it is there.
-    ['actors', 'dual', ['socket', 'rest']],
+    // REST serves these in REST-only mode; dual mode never falls back to it (#332).
+    ['actors', 'dual', ['socket']],
     ['actors', 'rest', ['rest']],
-    ['items', 'dual', ['socket', 'rest']],
-    ['scenes', 'dual', ['socket', 'rest']],
-    ['world-info', 'dual', ['socket', 'rest']],
+    ['items', 'dual', ['socket']],
+    ['items', 'rest', ['rest']],
+    ['scenes', 'dual', ['socket']],
+    ['scenes', 'rest', ['rest']],
+    ['world-info', 'dual', ['socket']],
+    ['world-info', 'rest', ['rest']],
     // Bridge-only data.
     ['compendium', 'dual', ['rest']],
     ['compendium', 'socket', []],
@@ -59,6 +63,7 @@ describe('source selection per mode', () => {
     ['world-snapshot', 'rest', []],
     // Foundry's Roll engine when the bridge is configured, the local roller otherwise.
     ['dice', 'dual', ['rest', 'local']],
+    ['dice', 'rest', ['rest', 'local']],
     ['dice', 'socket', ['local']],
     ['local', 'rest', ['local']],
   ];
