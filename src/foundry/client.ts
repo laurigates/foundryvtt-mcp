@@ -1604,8 +1604,15 @@ export class FoundryClient {
    * Emits a Socket.IO event with an acknowledgement callback, resolving the
    * server's response and rejecting on timeout. Mirrors the ack pattern used by
    * the `world` event in {@link connectAndLoadWorld}/{@link refreshWorldData}.
+   *
+   * @param onAck - runs inside the acknowledgement callback, before any later
+   *   packet is handled, and also for an answer that arrives after the timeout
    */
-  private emitWithAck<T>(event: string, payload: unknown): Promise<T> {
+  private emitWithAck<T>(
+    event: string,
+    payload: unknown,
+    onAck?: (response: T) => void,
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const socket = this.socket;
       if (!socket?.connected) {
@@ -1619,6 +1626,10 @@ export class FoundryClient {
       );
       socket.emit(event, payload, (response: T) => {
         clearTimeout(timeout);
+        // An answer to a replaced socket is older than the new snapshot.
+        if (this.socket === socket) {
+          onAck?.(response);
+        }
         resolve(response);
       });
     });
@@ -1653,8 +1664,12 @@ export class FoundryClient {
       action,
       operation: { broadcast: true, pack: null, modifiedTime: Date.now(), ...operation },
     };
+    // Applied in the callback, not after the await: a newer broadcast in the
+    // same read would otherwise be applied first and then overwritten.
     const ack = ModifyDocumentAckSchema.safeParse(
-      await this.emitWithAck<unknown>('modifyDocument', request),
+      await this.emitWithAck<unknown>('modifyDocument', request, (rawAck) =>
+        this.applyOwnWriteToCache(request, rawAck),
+      ),
     );
     if (!ack.success) {
       throw new Error(`Unrecognized modifyDocument acknowledgement for ${action} ${type}`);
@@ -1669,6 +1684,40 @@ export class FoundryClient {
     }
     const primary = responses.find((response) => !response.sideEffect);
     return primary?.result ?? [];
+  }
+
+  /**
+   * Applies a write's acknowledgement to `worldData` (#323). Foundry excludes
+   * the requesting socket from the broadcast, so the ack is the only copy of
+   * our own change, side effects included. Runs before the error check: one
+   * rejected entry does not undo the entries that succeeded.
+   *
+   * An entry that leaves out its type, action or parent takes them from the
+   * request, unless it is a side effect, which concerns some other document.
+   */
+  private applyOwnWriteToCache(
+    request: { type: string; action: string; operation: Record<string, unknown> },
+    rawAck: unknown,
+  ): void {
+    const entries = isRecord(rawAck) && Array.isArray(rawAck.results) ? rawAck.results : [rawAck];
+    for (const entry of entries) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const broadcast = parseDocumentBroadcast(
+        entry.sideEffect === true
+          ? entry
+          : {
+              ...entry,
+              type: request.type,
+              action: request.action,
+              operation: request.operation,
+            },
+      );
+      if (broadcast) {
+        this.applyBroadcastToCache(broadcast);
+      }
+    }
   }
 
   // ==========================================================================
