@@ -113,11 +113,16 @@ export async function handleGetActorDetails(
     const prof = actor.attributes?.prof;
     const proficiencyLine =
       typeof prof === 'number' ? `\n**Proficiency Bonus:** ${formatBonus(prof)}` : '';
-    // Save totals are prepared values: only the REST bridge reports them.
+    // Save totals are prepared values: only the REST bridge reports them. An
+    // answer that has none and no label (an older bridge) gets no line.
     const saves = Object.entries(actor.abilities ?? {}).flatMap(([key, ability]) =>
       typeof ability.save === 'number' ? [`${key.toUpperCase()} ${formatBonus(ability.save)}`] : [],
     );
-    const savesLine = saves.length > 0 ? `\n**Saving Throws:** ${saves.join(', ')}` : '';
+    const savesText =
+      saves.length === 0 && isDerivedUnavailable(actor, 'saves')
+        ? DERIVED_UNAVAILABLE
+        : saves.join(', ');
+    const savesLine = savesText ? `\n**Saving Throws:** ${savesText}` : '';
 
     return {
       content: [

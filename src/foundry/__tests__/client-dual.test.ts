@@ -282,6 +282,77 @@ describe('FoundryClient dual transport', () => {
       expect(logger.warn).toHaveBeenCalled();
     });
 
+    describe('checkUnansweredRest after a timeout (#338)', () => {
+      const timeout = () =>
+        Object.assign(new Error('timeout of 15000ms exceeded'), { code: 'ECONNABORTED' });
+
+      async function connectWithTimeout(status: () => Promise<unknown>) {
+        const { client } = await connectDual(async () => {
+          throw timeout();
+        });
+        rest.get.mockClear();
+        rest.get.mockImplementation(async (url: string) => {
+          expect(url).toBe('/api/status');
+          // What the real response interceptor does on the check's own outcome.
+          const interceptor = rest.interceptors.response.use.mock.calls[0];
+          try {
+            return interceptor?.[0](await status());
+          } catch (error) {
+            return interceptor?.[1](error);
+          }
+        });
+        return client;
+      }
+
+      it.each([
+        ['a 200', async () => ({ data: { foundry: { connected: true } } })],
+        [
+          'an HTTP error',
+          async () => {
+            throw httpFailure(404);
+          },
+        ],
+      ])('reports a bridge that answers its status route with %s as up', async (_name, status) => {
+        const client = await connectWithTimeout(status);
+        expect(client.getConnectionReport().rest.state).toBe('unreachable');
+
+        await client.checkUnansweredRest();
+
+        const report = client.getConnectionReport().rest;
+        expect(report.state).toBe('no-foundry-answer');
+        expect(report.reachable).toBe(true);
+        expect(report.lastError).toBe('ECONNABORTED: timeout of 15000ms exceeded');
+        // The wait it would cost again is unchanged, so the pause stays.
+        expect(report.paused?.[0]?.scope).toBe('bridge');
+      });
+
+      it('keeps a bridge that does not answer its status route unreachable', async () => {
+        const client = await connectWithTimeout(async () => {
+          throw transportFailure();
+        });
+        await client.checkUnansweredRest();
+
+        const report = client.getConnectionReport().rest;
+        expect(report.state).toBe('unreachable');
+        expect(report.lastError).toBe('ECONNABORTED: timeout of 15000ms exceeded');
+      });
+
+      it('makes no request after a refused connection or a success', async () => {
+        const refused = await connectDual(async () => {
+          throw transportFailure();
+        });
+        rest.get.mockClear();
+        await refused.client.checkUnansweredRest();
+        expect(rest.get).not.toHaveBeenCalled();
+        expect(refused.client.getConnectionReport().rest.state).toBe('unreachable');
+
+        const healthy = await connectDual();
+        rest.get.mockClear();
+        await healthy.client.checkUnansweredRest();
+        expect(rest.get).not.toHaveBeenCalled();
+      });
+    });
+
     it('treats a bare /api/world object as an incompatible bridge: it answered, unusably', async () => {
       const { client } = await connectDual(async () => ({ data: { id: 'w', title: 'T' } }));
 
@@ -342,7 +413,7 @@ describe('FoundryClient dual transport', () => {
       const result = await client.searchActors({ query: 'paladin' });
 
       expect(rest.get).toHaveBeenCalledTimes(1);
-      expect(result.actors[0]?.derivedUnavailable).toEqual(['hpMax', 'ac']);
+      expect(result.actors[0]?.derivedUnavailable).toEqual(['hpMax', 'ac', 'saves']);
     });
 
     it('keeps other capabilities on the bridge while one is paused', async () => {
@@ -406,7 +477,7 @@ describe('FoundryClient dual transport', () => {
       const actor = await client.getActor(ACTOR_ID);
 
       expect(rest.get).toHaveBeenCalledTimes(3);
-      expect(actor.derivedUnavailable).toEqual(['hpMax', 'ac']);
+      expect(actor.derivedUnavailable).toEqual(['hpMax', 'ac', 'saves']);
     });
 
     it('reports a 4xx as rejected, a 5xx as a server error with its pause, never as unreachable', async () => {
@@ -476,7 +547,7 @@ describe('FoundryClient dual transport', () => {
       const actor = await client.getActor(ACTOR_ID);
 
       expect(actor.ac).toBeUndefined();
-      expect(actor.derivedUnavailable).toEqual(['hpMax', 'ac']);
+      expect(actor.derivedUnavailable).toEqual(['hpMax', 'ac', 'saves']);
     });
 
     it('falls back when the bridge answers an unknown shape', async () => {
@@ -485,7 +556,7 @@ describe('FoundryClient dual transport', () => {
 
       const actor = await client.getActor(ACTOR_ID);
 
-      expect(actor.derivedUnavailable).toEqual(['hpMax', 'ac']);
+      expect(actor.derivedUnavailable).toEqual(['hpMax', 'ac', 'saves']);
     });
 
     it('logs a failing capability once, not on every call', async () => {
@@ -531,7 +602,8 @@ describe('FoundryClient dual transport', () => {
       });
       expect(result.actors[0]?.hp).toEqual({ value: 51, max: 64, temp: 0 });
       expect(result.actors[0]?.ac).toEqual({ value: 18 });
-      expect(result.actors[0]?.derivedUnavailable).toBeUndefined();
+      // The bridge's search route sends no abilities, so no save totals.
+      expect(result.actors[0]?.derivedUnavailable).toEqual(['saves']);
     });
 
     it('keeps Socket.IO search results when the bridge search fails', async () => {
@@ -541,7 +613,7 @@ describe('FoundryClient dual transport', () => {
       const result = await client.searchActors({ query: 'paladin' });
 
       expect(result.actors).toHaveLength(1);
-      expect(result.actors[0]?.derivedUnavailable).toEqual(['hpMax', 'ac']);
+      expect(result.actors[0]?.derivedUnavailable).toEqual(['hpMax', 'ac', 'saves']);
     });
   });
 

@@ -176,7 +176,9 @@ function restBodyMessage(error: unknown): string | undefined {
 
 /**
  * What a failed REST request says about the bridge:
- * - `unreachable`: no HTTP response (refused, reset, DNS, client timeout);
+ * - `unreachable`: no HTTP response (refused, reset, DNS, client timeout). A
+ *   timeout can also be a running bridge still waiting for Foundry, which
+ *   `checkUnansweredRest` tells apart as `no-foundry-answer`;
  * - `server-error`: an HTTP 5xx — the bridge answered but could not serve the
  *   request, typically because no GM browser client runs the module and its
  *   socket request timed out;
@@ -184,7 +186,7 @@ function restBodyMessage(error: unknown): string | undefined {
  *   was refused; others may work;
  * - `invalid-response`: a 2xx the MCP cannot read (an incompatible bridge).
  */
-function classifyRestFailure(error: unknown): Exclude<RestState, 'ok'> {
+function classifyRestFailure(error: unknown): Exclude<RestState, 'ok' | 'no-foundry-answer'> {
   const status = restStatusOf(error);
   if (status !== undefined) {
     return status >= 500 ? 'server-error' : 'rejected';
@@ -294,8 +296,18 @@ export interface FoundryClientConfig {
   writeEnabled?: boolean;
 }
 
-/** Outcome of the last REST request; see {@link classifyRestFailure}. */
-export type RestState = 'ok' | 'unreachable' | 'server-error' | 'rejected' | 'invalid-response';
+/**
+ * Outcome of the last REST request; see {@link classifyRestFailure}.
+ * `no-foundry-answer` is set only by `checkUnansweredRest`: the request timed
+ * out, yet the bridge itself answers.
+ */
+export type RestState =
+  | 'ok'
+  | 'unreachable'
+  | 'no-foundry-answer'
+  | 'server-error'
+  | 'rejected'
+  | 'invalid-response';
 
 /** Dual mode: bridge calls skipped until a cooldown ends. */
 export interface RestPause {
@@ -336,6 +348,12 @@ export interface ConnectionReport {
  * the pause every call would wait that long before falling back.
  */
 const REST_RETRY_AFTER_MS = 30_000;
+
+/** How long `checkUnansweredRest` waits for the bridge's own status route. */
+const REST_STATUS_TIMEOUT_MS = 3_000;
+
+/** Error codes axios gives a request that got no answer in time. */
+const TIMEOUT_CODES: ReadonlySet<unknown> = new Set(['ECONNABORTED', 'ETIMEDOUT']);
 
 /** One FoundryVTT `modifyDocument` response, as far as the write path reads it. */
 const DocumentSocketResponseSchema = z.object({
@@ -413,6 +431,8 @@ export class FoundryClient {
   /** Outcome of the last REST request in any mode; undefined before the first. */
   private restState: RestState | undefined;
   private restLastError: string | undefined;
+  /** The last REST failure was a timeout, so the bridge itself may still be up. */
+  private restTimedOut = false;
   /** Dual mode: skip every bridge call until this time (transport failure, probe 5xx). */
   private restRetryAfter = 0;
   private restPauseError: string | undefined;
@@ -554,6 +574,34 @@ export class FoundryClient {
     return report;
   }
 
+  /**
+   * After a REST request that timed out, asks the bridge's own `/api/status`
+   * whether the bridge is up (#338). The bridge answers that route itself, but
+   * holds every other request until a GM browser client replies, so a timeout
+   * alone reads the same with the bridge down and with no GM logged in. When
+   * it answers, the state becomes `no-foundry-answer`; the original error and
+   * any pause stay. Does nothing after any other outcome.
+   */
+  async checkUnansweredRest(): Promise<void> {
+    const rest = this.rest;
+    if (!rest || this.restState !== 'unreachable' || !this.restTimedOut) {
+      return;
+    }
+    const lastError = this.restLastError;
+    let answered: boolean;
+    try {
+      await rest.get('/api/status', { timeout: REST_STATUS_TIMEOUT_MS });
+      answered = true;
+    } catch (error) {
+      answered = hasHttpResponse(error);
+    }
+    // The response interceptor recorded this check as the last request; put
+    // back the outcome of the request being explained.
+    this.restState = answered ? 'no-foundry-answer' : 'unreachable';
+    this.restLastError = lastError;
+    this.restTimedOut = !answered;
+  }
+
   /** Pauses still running, whole bridge first. */
   private activeRestPauses(): RestPause[] {
     const now = Date.now();
@@ -677,6 +725,8 @@ export class FoundryClient {
     const state = classifyRestFailure(error);
     this.restState = state;
     this.restLastError = restErrorSummary(error);
+    this.restTimedOut =
+      state === 'unreachable' && TIMEOUT_CODES.has(describeRestFailure(error).code);
     return state;
   }
 
@@ -2347,6 +2397,11 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
     }
   }
 
+  const abilities = Object.values(mappedAbilities ?? {});
+  if (abilities.length > 0 && abilities.every((ability) => ability.save === undefined)) {
+    derivedUnavailable.push('saves');
+  }
+
   if (derivedUnavailable.length > 0) {
     actor.derivedUnavailable = derivedUnavailable;
   }
@@ -2539,6 +2594,9 @@ export function overlayDerivedValues(base: FoundryActor, prepared: FoundryActor)
       abilities[key] = typeof save === 'number' ? { ...ability, save } : ability;
     }
     actor.abilities = abilities;
+    if (Object.values(abilities).some((ability) => ability.save !== undefined)) {
+      unavailable = unavailable.filter((field) => field !== 'saves');
+    }
   }
 
   if (unavailable.length > 0) {

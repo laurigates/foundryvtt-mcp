@@ -81,7 +81,7 @@ export interface FoundryActor {
 }
 
 /** A displayed {@link FoundryActor} value that can be derived-and-absent. */
-export type DerivedActorField = 'ac' | 'hpMax';
+export type DerivedActorField = 'ac' | 'hpMax' | 'saves';
 
 /**
  * Represents an item (weapon, armor, spell, etc.) in FoundryVTT
