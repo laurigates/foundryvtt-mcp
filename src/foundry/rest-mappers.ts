@@ -155,6 +155,7 @@ const RestActorSummarySchema = z.looseObject({
   type: z.string(),
   img: nullishString,
   level: nullishNumber,
+  cr: nullishNumber,
   hp: z.looseObject({ current: nullishNumber, max: nullishNumber }).nullish(),
   ac: nullishNumber,
 });
@@ -187,6 +188,9 @@ function toFoundryActor(rest: RestActorDetail): FoundryActor {
     actor.ac = { value: rest.ac };
   }
   setIfPresent(actor, 'level', rest.level);
+  if (rest.type === 'npc') {
+    setIfPresent(actor, 'cr', rest.cr);
+  }
   if (rest.abilities) {
     const abilities: NonNullable<FoundryActor['abilities']> = {};
     for (const [key, ability] of Object.entries(rest.abilities)) {
