@@ -122,6 +122,26 @@ describe('own writes (#323)', () => {
     expect(world.combats[0]).toEqual({ _id: COMBAT, round: 2 });
   });
 
+  it('does not overwrite a newer broadcast that arrives right after the ack', async () => {
+    const { client, world } = clientOver({ combats: [{ _id: COMBAT, round: 1 }] });
+    const internals = client as unknown as {
+      socket: { emit: (event: string, request: unknown, ack: (answer: unknown) => void) => void };
+      onDocumentBroadcast: (payload: unknown) => void;
+    };
+    internals.socket.emit = (_event, _request, ack) => {
+      ack({ result: [{ _id: COMBAT, round: 2 }] });
+      internals.onDocumentBroadcast({
+        type: 'Combat',
+        action: 'update',
+        result: [{ _id: COMBAT, round: 3 }],
+      });
+    };
+
+    await client.updateCombat(COMBAT, { round: 2 });
+
+    expect(world.combats[0]?.round).toBe(3);
+  });
+
   it('leaves the cache alone when the write is rejected', async () => {
     const { client, world } = clientOver(
       { combats: [{ _id: COMBAT, round: 1 }] },

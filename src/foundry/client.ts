@@ -1376,8 +1376,15 @@ export class FoundryClient {
    * Emits a Socket.IO event with an acknowledgement callback, resolving the
    * server's response and rejecting on timeout. Mirrors the ack pattern used by
    * the `world` event in {@link connectAndLoadWorld}/{@link refreshWorldData}.
+   *
+   * @param onAck - runs inside the acknowledgement callback, before any later
+   *   packet is handled, and also for an answer that arrives after the timeout
    */
-  private emitWithAck<T>(event: string, payload: unknown): Promise<T> {
+  private emitWithAck<T>(
+    event: string,
+    payload: unknown,
+    onAck?: (response: T) => void,
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const socket = this.socket;
       if (!socket?.connected) {
@@ -1391,6 +1398,10 @@ export class FoundryClient {
       );
       socket.emit(event, payload, (response: T) => {
         clearTimeout(timeout);
+        // An answer to a replaced socket is older than the new snapshot.
+        if (this.socket === socket) {
+          onAck?.(response);
+        }
         resolve(response);
       });
     });
@@ -1425,14 +1436,18 @@ export class FoundryClient {
       action,
       operation: { broadcast: true, pack: null, modifiedTime: Date.now(), ...operation },
     };
-    const rawAck = await this.emitWithAck<unknown>('modifyDocument', request);
-    const ack = ModifyDocumentAckSchema.safeParse(rawAck);
+    // Applied in the callback, not after the await: a newer broadcast in the
+    // same read would otherwise be applied first and then overwritten.
+    const ack = ModifyDocumentAckSchema.safeParse(
+      await this.emitWithAck<unknown>('modifyDocument', request, (rawAck) =>
+        this.applyOwnWriteToCache(request, rawAck),
+      ),
+    );
     if (!ack.success) {
       throw new Error(`Unrecognized modifyDocument acknowledgement for ${action} ${type}`);
     }
     const responses: DocumentSocketResponse[] =
       'results' in ack.data ? ack.data.results : [ack.data];
-    this.applyOwnWriteToCache(request, rawAck);
     const failed = responses.find((response) => response.error);
     if (failed?.error) {
       throw new Error(
