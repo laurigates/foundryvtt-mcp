@@ -78,9 +78,7 @@ class SetupWizard {
       console.log(
         '   adds prepared actor values, compendium search and diagnostics alongside Socket.IO.',
       );
-      console.log(
-        '   It has no published release yet; see docs/guides/configuration.md#optional-rest-bridge-augment.',
-      );
+      console.log('   Setup steps: docs/guides/configuration.md#optional-rest-bridge-augment.');
     } catch (error) {
       console.error('\n❌ Setup failed:', error instanceof Error ? error.message : error);
       console.log('\n📚 For help, see: SETUP_GUIDE.md');
@@ -275,7 +273,7 @@ class SetupWizard {
         '1. Get the module and bridge server from https://github.com/laurigates/foundryvtt-local-rest-api',
       );
       console.log(
-        '   (no published release yet: install the module from a checkout into Data/modules/)',
+        '   (module manifest URL: .../releases/latest/download/module.json under that address)',
       );
       console.log('2. Enable the module in your world settings');
       console.log('3. Go to Settings → Module Settings → Foundry Local REST API');

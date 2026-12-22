@@ -117,9 +117,9 @@ The log and system-health tools need the optional **REST bridge** ([laurigates/f
   state and the bridge state (reachable, unreachable, answering with errors, rejected or
   unusable response, with the last error and any running pauses)
 
-The module has **no published release yet** (laurigates/foundryvtt-local-rest-api#2), so there is no manifest URL to install from. To enable it from a checkout:
-1. Install and enable the module in your world, turn on its REST API setting and copy the generated API key
-2. Configure and start the bridge server (`bridge-server/` in that repository; port `3030` by default)
+To enable it:
+1. Install the module from its manifest URL (`https://github.com/laurigates/foundryvtt-local-rest-api/releases/latest/download/module.json`), enable it in your world, turn on its REST API setting and copy the generated API key
+2. Configure and start the bridge server (`bridge-server/` in a checkout of that repository; port `3030` by default)
 3. Keep a Gamemaster logged in through a browser; the bridge answers only through that client
 4. Add `FOUNDRY_API_KEY=your_key` and `FOUNDRY_REST_URL=http://localhost:3030` to your `.env`, keeping the Socket.IO credentials (dual mode)
 

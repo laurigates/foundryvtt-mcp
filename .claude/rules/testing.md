@@ -50,8 +50,9 @@ local/CI parity.
   mutation**. When no mutable actor / world is available they `ctx.skip()`
   rather than fail — matching the live-world precondition of the other
   integration specs.
-- The bridge/REST path is **read-only**; `search_compendium` integration
-  coverage is blocked on the bridge implementing `/api/compendium/search`.
+- The bridge/REST path is **read-only**. `search_compendium` goes through its
+  `GET /api/compendium/search` (bridge v2.1.0+); the `parity` project covers it,
+  because the `:30001` test container has no bridge.
 - CI runs this tier only once the `FOUNDRY_*` secrets are configured (issue #183).
 
 ## Coverage areas

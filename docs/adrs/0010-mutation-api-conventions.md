@@ -1,10 +1,37 @@
 # ADR-010: Mutation API Conventions
 
-**Status**: Proposed (revised 2026-05-13 after multi-model review)
+**Status**: Accepted (2026-12-22), partly implemented: see [Implementation status](#implementation-status-2026-12-22)
 **Date**: 2026-05-12 (v1); revised 2026-05-13 (v2)
-**Confidence**: TBD (awaiting user review before Wave 4 implementation)
 
 **Related issues**: [#142](https://github.com/laurigates/foundryvtt-mcp/issues/142) (actor item CRUD), [#143](https://github.com/laurigates/foundryvtt-mcp/issues/143) (actor attribute update), [#144](https://github.com/laurigates/foundryvtt-mcp/issues/144) (compendium search, read-only)
+
+## Implementation status (2026-12-22)
+
+The mutation tools shipped in #158 and later PRs without all of the conventions
+below. Where the code and the text differ, the code is what runs today; the text
+stays the target for new mutation tools until a later ADR changes it. Read from
+`src/foundry/client.ts` and `src/tools/handlers/`.
+
+| Decision | State | Difference |
+|---|---|---|
+| 1. Per-resource verb-named tools | Shipped | The attribute tool is `update_actor_attributes` (plural). Combat, token and journal tools follow the same pattern. |
+| 2. Patch semantics | Partly | Attribute dot-paths as described. `update_actor_item` patches `item.system` only, not `name`, `img` or `flags`. A compendium source for `create_actor_item` is rejected (#159). |
+| 3. Validation | Differs | HP above max + temp, spell slots above max and exhaustion out of range are **rejected**, not clamped with a warning. Resources and currency are unchecked. The checks are `validateAttributePatch` in `client.ts`; there is no `validators/dnd5e.ts`. |
+| 4. Audit chat message | Not implemented | Permission enforcement by Foundry is as described. |
+| 5. Attribute path allowlist | Not implemented | Any path under `system.` is sent, so a mistyped path is not reported. |
+| 6. Uniform response contract | Not implemented | Tools return Markdown text and raise MCP errors. |
+| 7. `requestId` | Not implemented | Absolute values only, as described. |
+| 8. Per-actor queue, rate cap | Not implemented | Last-write-wins, as described. |
+| 9. Inline items | Partly | Accepted, without the `inline_item_used` warning or `inlineJustification`. |
+
+**Added since: the write opt-in.** Every mutation requires
+`FOUNDRY_WRITE_ENABLED=true` (default `false`) and a connected Socket.IO session;
+`FoundryClient.assertWriteable()` enforces both (#158). Until both hold, the write
+tools are also hidden from `tools/list` and refused by the call gate (#290). The
+reason for an explicit opt-in: an assistant connected with a GM account can
+otherwise change or delete world data from a read-oriented request, and this
+server has no undo. The gate is global, not per tool; finer control belongs to the
+Foundry user's permissions (Decision 4).
 
 ## Context
 
@@ -282,5 +309,6 @@ Wave 4 does not ship an undo tool. The structured audit flags (Decision 4) delib
 
 ## Revision history
 
+- **Accepted** (2026-12-22): status changed from Proposed after the tools shipped; added the implementation status and the write opt-in (#335). The decisions are unchanged.
 - **v1** (2026-05-12): initial proposal by ADR drafter.
 - **v2** (2026-05-13): incorporates multi-model review feedback (gemini-3-pro-preview + gpt-5.2). Resolves the four open questions, splits the validation disposition (warn-but-allow for ranges vs hard-fail for shape/path), adds path allowlist (Decision 5), response/error contract (Decision 6), idempotency (Decision 7 — `requestId`, absolute values only), concurrency stance (Decision 8 — last-write-wins, per-actor serialization, soft rate cap), structured audit flags (Decision 4), `update_actor_item` envelope tightening, inline-item guard (Decision 9), audit-failure surfacing into the tool response, and explicit undo foundation note.
