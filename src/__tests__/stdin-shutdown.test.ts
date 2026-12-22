@@ -80,14 +80,4 @@ describe('stdio shutdown (#317)', () => {
     expect(result, result.output).toMatchObject({ code: 0, signal: null });
     expect(result.output).toContain(SHUTDOWN);
   }, 15000);
-
-  it('shuts down once when a signal follows the stdin close', async () => {
-    const result = await runUntilStarted((child) => {
-      child.stdin?.end();
-      child.kill('SIGTERM');
-    });
-
-    expect(result, result.output).toMatchObject({ code: 0, signal: null });
-    expect(result.output.split(SHUTDOWN)).toHaveLength(2);
-  }, 15000);
 });

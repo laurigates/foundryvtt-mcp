@@ -32,6 +32,7 @@ import {
 import { config } from './config/index.js';
 import { DiagnosticsClient } from './diagnostics/client.js';
 import { FoundryClient, type FoundryClientConfig } from './foundry/client.js';
+import { onFirstTrigger } from './shutdown.js';
 import type { ToolAvailability } from './tools/index.js';
 import {
   checkToolAvailability,
@@ -242,18 +243,12 @@ async function main(): Promise<void> {
   // call to FoundryVTT.
   process.stderr.write('🎲 FoundryVTT MCP Server starting...\n');
 
-  // Handle graceful shutdown. A signal can follow the stdin close (a client
-  // escalates when the server is slow to exit), so only the first trigger runs.
-  let shuttingDown = false;
-  const shutdownAndExit = async (reason: string): Promise<void> => {
-    if (shuttingDown) {
-      return;
-    }
-    shuttingDown = true;
+  // Handle graceful shutdown
+  const shutdownAndExit = onFirstTrigger(async (reason) => {
     logger.info(`${reason}, shutting down gracefully...`);
     await server.shutdown();
     process.exit(0);
-  };
+  });
 
   process.on('SIGINT', () => shutdownAndExit('Received SIGINT'));
   process.on('SIGTERM', () => shutdownAndExit('Received SIGTERM'));
