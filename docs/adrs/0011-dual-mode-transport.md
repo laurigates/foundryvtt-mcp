@@ -115,7 +115,7 @@ Each failure names the files to update together: the matrix, `KNOWN_GAPS`, `docs
 - **One-sided fields** (`KNOWN_GAPS` in `src/foundry/parity.ts`). Actor: `hp.max`, `ac.value` and `abilities.*.save` come only from REST (prepared values); `hp.temp` and `attributes.prof` only from Socket.IO (the bridge route does not send them). Item: price, weight, quantity, equipped and identified only from REST (the Socket.IO mapper does not read them); `rarity` is a REST default; `description` is Socket.IO-only on search. World: the module list only from REST.
 - **Declared but unused REST fallback** for actors, items, scenes and world info in dual mode (#332). *Resolved:* the table now marks the two capabilities that fall back (`actor-derived`, `dice`); the rest have one source per mode.
 - **REST-only mode lists resources it cannot fill** (scenes, journals, users, combat; #333). *Resolved:* `resources/list` is filtered by mode like `tools/list`, and a read without a source is rejected.
-- **Helpers not yet dual-aware**: `test-connection`, the setup wizard and `DiagnosticSystem` still treat the key as REST-only mode (#329).
+- **Helpers not yet dual-aware**: `test-connection`, the setup wizard and `DiagnosticSystem` still treat the key as REST-only mode (#329). *Resolved:* `test-connection` asks the client for its mode, the wizard can write a dual-mode `.env`, and `DiagnosticSystem` was reworked for #318.
 - **Live verification is pending**: nothing in PR #330 ran against a live Foundry or bridge.
 
 ### Operational cost of the augment
