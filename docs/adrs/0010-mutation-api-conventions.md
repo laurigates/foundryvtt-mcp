@@ -26,9 +26,10 @@ stays the target for new mutation tools until a later ADR changes it. Read from
 
 **Added since: the write opt-in.** Every mutation requires
 `FOUNDRY_WRITE_ENABLED=true` (default `false`) and a connected Socket.IO session;
-`FoundryClient.assertWriteable()` enforces both (#158). Until both hold, the write
-tools are also hidden from `tools/list` and refused by the call gate (#290). The
-reason for an explicit opt-in: an assistant connected with a GM account can
+`FoundryClient.assertWriteable()` enforces both at call time (#158). `tools/list`
+and the call gate decide from configuration alone (#290): they offer the write
+tools when the opt-in is set and the transport mode includes Socket.IO (`socket`
+or `dual`), whether or not the socket is connected at that moment. The reason for an explicit opt-in: an assistant connected with a GM account can
 otherwise change or delete world data from a read-oriented request, and this
 server has no undo. The gate is global, not per tool; finer control belongs to the
 Foundry user's permissions (Decision 4).

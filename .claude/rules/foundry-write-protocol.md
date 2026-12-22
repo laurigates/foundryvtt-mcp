@@ -157,6 +157,6 @@ bridge (dual or REST-only mode): in Socket.IO mode it is hidden from
 `tools/list` and a direct call is rejected by the availability gate (see
 `src/tools/availability.ts`). The same capability-based hiding covers the other
 bridge-only tools (`get_recent_logs`, `search_logs`, `get_system_health`), and
-the write tools are hidden unless Socket.IO is connected and
+the write tools are hidden unless the mode includes Socket.IO and
 `FOUNDRY_WRITE_ENABLED=true`. Compendium-source create stays rejected over
 Socket.IO. Design a pack-read path before adding compendium writes.
