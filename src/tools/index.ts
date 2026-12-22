@@ -3,7 +3,12 @@
  */
 
 export type { ToolAvailability, ToolGateResult } from './availability.js';
-export { checkToolAvailability, getAvailableTools, isToolAvailable } from './availability.js';
+export {
+  assertToolAvailable,
+  checkToolAvailability,
+  getAvailableTools,
+  isToolAvailable,
+} from './availability.js';
 // Export tool and resource definitions
 export { getAllTools } from './definitions.js';
 export * from './handlers/actors.js';
@@ -19,6 +24,11 @@ export * from './handlers/resources.js';
 export * from './handlers/scenes.js';
 export * from './handlers/users.js';
 export * from './handlers/world.js';
-export { getAllResources } from './resources.js';
+export {
+  assertResourceAvailable,
+  getAllResources,
+  getAvailableResources,
+  isResourceAvailable,
+} from './resources.js';
 // Export routing functions
 export { routeResourceRequest, routeToolRequest } from './router.js';
