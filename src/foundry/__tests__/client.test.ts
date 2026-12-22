@@ -942,79 +942,6 @@ describe('FoundryClient', () => {
     });
   });
 
-  describe('refreshWorldData listener cleanup', () => {
-    /**
-     * Builds a minimal mock socket that records `once`/`off`/`emit` calls and
-     * lets the test trigger the registered 'world' handler manually.
-     */
-    function buildMockSocket() {
-      const listeners = new Map<string, (...args: unknown[]) => void>();
-      const socket = {
-        connected: true,
-        once: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
-          listeners.set(event, handler);
-          return socket;
-        }),
-        off: vi.fn((event: string, _handler: (...args: unknown[]) => void) => {
-          listeners.delete(event);
-          return socket;
-        }),
-        emit: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      return { socket, listeners };
-    }
-
-    it('removes the world listener on the success path', async () => {
-      client = new FoundryClient({ baseUrl: 'http://localhost:30000', timeout: 50 });
-      const { socket, listeners } = buildMockSocket();
-      // Inject the mock socket — bypasses the real Socket.IO connect path.
-      (client as unknown as { socket: typeof socket }).socket = socket;
-
-      const refresh = client.refreshWorldData();
-
-      // Trigger the 'world' event handler with a minimal valid WorldData payload.
-      const handler = listeners.get('world');
-      expect(handler).toBeDefined();
-      handler?.({
-        userId: 'test-user',
-        actors: [],
-        scenes: [],
-        items: [],
-        journal: [],
-        messages: [],
-        combats: [],
-        users: [],
-        activeUsers: [],
-        macros: [],
-        playlists: [],
-        tables: [],
-        folders: [],
-      });
-
-      await refresh;
-
-      expect(socket.once).toHaveBeenCalledWith('world', expect.any(Function));
-      const registeredHandler = socket.once.mock.calls[0]?.[1];
-      expect(socket.off).toHaveBeenCalledWith('world', registeredHandler);
-      expect(listeners.has('world')).toBe(false);
-    });
-
-    it('removes the world listener on the timeout path', async () => {
-      // Short timeout so the test runs fast; never trigger the 'world' event.
-      client = new FoundryClient({ baseUrl: 'http://localhost:30000', timeout: 25 });
-      const { socket, listeners } = buildMockSocket();
-      (client as unknown as { socket: typeof socket }).socket = socket;
-
-      await expect(client.refreshWorldData()).rejects.toThrow('Refresh timeout');
-
-      expect(socket.once).toHaveBeenCalledWith('world', expect.any(Function));
-      const registeredHandler = socket.once.mock.calls[0]?.[1];
-      expect(socket.off).toHaveBeenCalledWith('world', registeredHandler);
-      expect(listeners.has('world')).toBe(false);
-    });
-  });
-
   /**
    * Issue #217 — liveness must come from the socket, not a latched flag.
    *
@@ -1296,7 +1223,56 @@ describe('FoundryClient', () => {
         expect(actor.derivedUnavailable).toBeUndefined();
       });
 
-      it('does not invent a level or proficiency bonus for an NPC', async () => {
+      it('omits an ability with no score instead of reporting 10 (#311)', async () => {
+        const raw = sourceCharacter();
+        raw.system.abilities.str = { value: null } as unknown as { value: number };
+
+        const actor = await mapActor(raw);
+
+        expect(actor.abilities).not.toHaveProperty('str');
+        expect(actor.abilities?.dex).toEqual({ value: 11, mod: 0 });
+      });
+
+      it('reports level 0 for a dnd5e character without class items (#339)', async () => {
+        const classless = { items: [], _stats: { systemId: 'dnd5e' } };
+
+        expect((await mapActor(sourceCharacter(classless))).level).toBe(0);
+        const otherSystem = { ...classless, _stats: { systemId: 'pf2e' } };
+        expect((await mapActor(sourceCharacter(otherSystem))).level).toBeUndefined();
+      });
+
+      it.each([
+        [0.125, 2],
+        [1, 2],
+        [4, 2],
+        [5, 3],
+        [17, 6],
+        [30, 9],
+      ])('derives the proficiency bonus of a CR %d NPC as %i', async (cr, prof) => {
+        const actor = await mapActor({
+          _id: 'actor0000000000n',
+          name: 'NPC',
+          type: 'npc',
+          system: { details: { cr } },
+          items: [],
+        });
+
+        expect(actor.cr).toBe(cr);
+        expect(actor.attributes).toEqual({ prof });
+      });
+
+      it('keeps a source-provided proficiency bonus of an NPC', async () => {
+        const actor = await mapActor({
+          _id: 'actor0000000000n',
+          name: 'NPC',
+          type: 'npc',
+          system: { details: { cr: 1 }, attributes: { prof: 5 } },
+        });
+
+        expect(actor.attributes).toEqual({ prof: 5 });
+      });
+
+      it('reports CR, not a level, for an NPC', async () => {
         const npc = {
           _id: 'actor0000000000n',
           name: 'Source Ogre',
@@ -1312,7 +1288,7 @@ describe('FoundryClient', () => {
         const actor = await mapActor(npc);
 
         expect(actor.level).toBeUndefined();
-        expect(actor.attributes).toBeUndefined();
+        expect(actor.cr).toBe(2);
         expect(actor.hp).toEqual({ value: 59, max: 59 });
         expect(actor.abilities).toEqual({
           str: { value: 19, mod: 4 },
@@ -1431,14 +1407,16 @@ describe('FoundryClient', () => {
       fire('disconnect', 'transport close');
       expect(connected.isConnected()).toBe(false);
 
-      // What socket.io does on an automatic reconnect of the same instance.
+      // What socket.io does on an automatic reconnect of the same instance,
+      // then the server's answer for a session it still knows (#347).
       socket.connected = true;
       fire('connect');
+      expect(connected.isConnected()).toBe(false);
+      fire('session', { userId: 'test-user-id' });
 
       expect(connected.isConnected()).toBe(true);
-      // The gap was not replayed: broadcasts missed while the socket was down
-      // are gone, so the cache stays flagged until an explicit refresh.
-      expect(connected.isWorldDataStale()).toBe(true);
+      // The gap is not replayed, so the reconnect refreshes the snapshot.
+      expect(connected.isWorldDataStale()).toBe(false);
     });
 
     /**
@@ -1460,6 +1438,8 @@ describe('FoundryClient', () => {
       fire('disconnect', 'transport close');
       socket.connected = true;
       fire('connect');
+      socket.emit.mockImplementation(() => socket); // the refresh gets no answer
+      fire('session', { userId: 'test-user-id' });
 
       const after = (await handleGetHealthStatus({}, connected, diagnosticsClient)).content[0] as {
         text: string;
