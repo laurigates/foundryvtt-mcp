@@ -9,7 +9,25 @@
 import '../src/load-env.js';
 import axios from 'axios';
 import { config } from '../src/config/index.js';
-import { FoundryClient } from '../src/foundry/client.js';
+import { type ConnectionReport, FoundryClient } from '../src/foundry/client.js';
+import type { TransportMode } from '../src/foundry/transport.js';
+
+const TRANSPORT_LABELS: Record<TransportMode, string> = {
+  socket: '🔌 Socket.IO',
+  dual: '🔌 Socket.IO + 🌐 REST bridge (dual)',
+  rest: '🌐 REST only (deprecated)',
+};
+
+/** The bridge line: configured or not, and the outcome of the last request to it. */
+function describeBridge(rest: ConnectionReport['rest']): string {
+  if (!rest.configured) {
+    return 'not configured';
+  }
+  const where = rest.baseUrl ? ` (${rest.baseUrl})` : '';
+  return rest.state === 'ok'
+    ? `✅ Working${where}`
+    : `❌ ${rest.state ?? 'not checked'}${where}${rest.lastError ? `: ${rest.lastError}` : ''}`;
+}
 
 /**
  * True when a REST-mode request failed because the target's REST module does
@@ -50,22 +68,30 @@ async function testConnection() {
       console.log(`   Setup Type: 🖥️  Remote/Network`);
     }
 
-    // Transport is selected purely by apiKey presence (client.ts): set → REST
-    // API mode; unset → Socket.IO mode (the default, full worldData path).
-    console.log(`   Transport: ${config.foundry.apiKey ? '🌐 REST API' : '🔌 Socket.IO'}`);
-    console.log(`   API Key: ${config.foundry.apiKey ? '✅ Configured' : '❌ Not set'}`);
-    console.log(`   Username: ${config.foundry.username ? '✅ Configured' : '❌ Not set'}\n`);
-
     // Initialize client
     const client = new FoundryClient({
       baseUrl: config.foundry.url,
       // Omit unset values: exactOptionalPropertyTypes rejects explicit undefined.
       ...(config.foundry.apiKey ? { apiKey: config.foundry.apiKey } : {}),
+      ...(config.foundry.restUrl ? { restUrl: config.foundry.restUrl } : {}),
       ...(config.foundry.username ? { username: config.foundry.username } : {}),
       ...(config.foundry.password ? { password: config.foundry.password } : {}),
+      ...(config.foundry.userId ? { userId: config.foundry.userId } : {}),
       socketPath: config.foundry.socketPath,
       timeout: config.foundry.timeout,
     });
+
+    // The client decides the mode from the whole configuration (transport.ts),
+    // so ask it rather than infer the mode from FOUNDRY_API_KEY (#329).
+    const mode = client.getTransportMode();
+    console.log(`   Transport: ${TRANSPORT_LABELS[mode]}`);
+    console.log(`   Username: ${config.foundry.username ? '✅ Configured' : '❌ Not set'}`);
+    console.log(`   API Key: ${config.foundry.apiKey ? '✅ Configured' : '❌ Not set'}`);
+    console.log(`   REST bridge URL: ${config.foundry.restUrl ?? '❌ Not set'}`);
+    for (const warning of client.getTransportWarnings()) {
+      console.log(`   ⚠️  ${warning}`);
+    }
+    console.log('');
 
     console.log('🔗 Testing connection...');
     const connected = await client.testConnection();
@@ -84,9 +110,13 @@ async function testConnection() {
       const roll = await client.rollDice('1d20+5', 'Connection test');
       console.log(`   Result: ${roll.total} (${roll.breakdown})`);
       console.log(`   Source: ${roll.source}`);
-      // In REST mode a local roll means /api/dice/roll failed (#254, #265).
-      if (config.foundry.apiKey && roll.source !== 'server') {
+      // With a bridge, a local roll means /api/dice/roll failed (#254, #265).
+      // Dual mode is built to fall back; in REST-only mode it is a failure.
+      if (mode === 'rest' && roll.source !== 'server') {
         console.log('❌ Dice rolling fell back to the local roller: /api/dice/roll failed\n');
+      } else if (mode === 'dual' && roll.source !== 'server') {
+        diceOk = true;
+        console.log('⚠️  Dice rolling works, but on the local roller: the bridge did not roll\n');
       } else {
         diceOk = true;
         console.log('✅ Dice rolling works!\n');
@@ -109,7 +139,7 @@ async function testConnection() {
         console.log('ℹ️  No actors found (the world may have none)\n');
       }
     } catch (error) {
-      if (config.foundry.apiKey && isRestRouteMissing(error)) {
+      if (mode === 'rest' && isRestRouteMissing(error)) {
         printRestRouteMissing('Actor search', 'GET /api/actors');
       } else {
         console.log(`⚠️  Actor search limited: ${error instanceof Error ? error.message : error}\n`);
@@ -124,47 +154,39 @@ async function testConnection() {
       console.log(`   Dimensions: ${scene.width}x${scene.height}`);
       console.log('✅ Scene information works!\n');
     } catch (error) {
-      if (config.foundry.apiKey && isRestRouteMissing(error)) {
+      if (mode === 'rest' && isRestRouteMissing(error)) {
         printRestRouteMissing('Scene info', 'GET /api/scenes/current');
       } else {
         console.log(`⚠️  Scene info limited: ${error instanceof Error ? error.message : error}\n`);
       }
     }
 
-    // Test the live Socket.IO connection (no-op equivalent in REST mode)
-    console.log('🔌 Testing Socket.IO connection...');
-    try {
-      await client.connect();
-      console.log('✅ Socket.IO connection established!\n');
-
-      // Give it a moment to connect
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-
-      await client.disconnect();
-      console.log('✅ Disconnected cleanly\n');
-    } catch (error) {
-      console.log(
-        `⚠️  WebSocket connection issues: ${error instanceof Error ? error.message : error}\n`,
-      );
-    }
+    // Read after the requests above, so the bridge line reflects them.
+    const report = client.getConnectionReport();
+    await client.disconnect();
 
     console.log('🎉 Connection test completed!');
     console.log('\n📝 Summary:');
     console.log('   - Basic connection: ✅');
     console.log(`   - Dice rolling: ${diceOk ? '✅' : '❌'}`);
     console.log(
-      `   - Data access: ${config.foundry.apiKey ? '🌐 REST (coverage depends on the target module; Socket.IO is the full-data path)' : '✅ Full worldData'}`,
+      `   - Data access: ${mode === 'rest' ? '🌐 REST (coverage depends on the target module; Socket.IO is the full-data path)' : '✅ Full worldData'}`,
     );
-    console.log(`   - Connection: ${config.foundry.apiKey ? '🌐 REST API' : '🔌 Socket.IO'}`);
+    console.log(`   - Transport: ${TRANSPORT_LABELS[mode]}`);
+    if (report.socket.used) {
+      console.log(
+        `   - Socket.IO: ${report.socket.connected ? '✅ Connected' : '❌ Disconnected'}`,
+      );
+    }
+    console.log(`   - REST bridge: ${describeBridge(report.rest)}`);
 
-    if (!config.foundry.apiKey) {
+    if (mode === 'socket') {
       console.log(
         '\n💡 Optional: the REST bridge adds prepared actor values, compendium search and diagnostics.',
       );
       console.log(
         '   1. Get the module and bridge server from https://github.com/laurigates/foundryvtt-local-rest-api',
       );
-      console.log('      (no published release yet; install from a checkout)');
       console.log('   2. Enable the module, turn on its REST API and copy the API key');
       console.log(
         '   3. Start the bridge server (port 3030) and keep a Gamemaster logged in through a browser',
