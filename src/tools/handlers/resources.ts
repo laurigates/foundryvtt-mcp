@@ -249,7 +249,7 @@ async function getSystemDiagnosticsResource(diagnosticsClient: DiagnosticsClient
           mimeType: 'application/json',
           text: JSON.stringify(
             {
-              message: 'Diagnostics require REST API module',
+              message: `System diagnostics are unavailable: ${error instanceof Error ? error.message : 'the REST bridge did not answer'}`,
               lastUpdated: new Date().toISOString(),
             },
             null,

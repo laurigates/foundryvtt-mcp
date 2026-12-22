@@ -13,10 +13,11 @@
  * tool is offered when the mode configures at least one source for its first
  * (primary) capability, and write tools also need FOUNDRY_WRITE_ENABLED=true.
  *
- * New tool names default to hidden until they are classified there. See the
- * completeness test in availability.test.ts.
+ * New tool names are hidden and rejected until they are classified there. See
+ * the completeness test in availability.test.ts.
  */
 
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { sourceOrder, TOOL_CAPABILITIES } from '../foundry/capabilities.js';
 import type { TransportMode } from '../foundry/transport.js';
 import { getAllTools } from './definitions.js';
@@ -32,8 +33,8 @@ export interface ToolAvailability {
  * Outcome of the CallTool gate for a single tool name.
  *
  * - `available`: the tool may be dispatched in this mode.
- * - `unknown`: the name is not in the capability table; let the router
- *   produce its own `MethodNotFound` ("Unknown tool") error.
+ * - `unknown`: the name is not in the capability table, whether or not the
+ *   router has a handler for it.
  * - `blocked`: the tool exists but is unavailable here; `reason` names the
  *   actual cause (writes disabled, REST-only mode, no REST bridge).
  */
@@ -45,8 +46,7 @@ export type ToolGateResult =
 /**
  * Decide whether a CallTool request for `name` may proceed in this mode, and
  * name the reason when it may not. Names absent from the table return
- * `unknown` so the router keeps its "Unknown tool" error rather than the gate
- * masking an unregistered name as "unavailable".
+ * `unknown`, so an unregistered name is not reported as "unavailable".
  */
 export function checkToolAvailability(
   name: string,
@@ -87,6 +87,24 @@ export function checkToolAvailability(
     status: 'blocked',
     reason: `Tool "${name}" requires the REST bridge (FOUNDRY_API_KEY with FOUNDRY_REST_URL) and is unavailable in Socket.IO mode.`,
   };
+}
+
+/**
+ * The CallTool gate: returns when `name` may be dispatched, throws otherwise.
+ * An unclassified name is rejected here even when the router knows it (#299),
+ * so a tool left out of the capability table is unreachable, not just unlisted.
+ *
+ * @throws McpError `MethodNotFound` for an unclassified name, `InvalidRequest`
+ *   with the reason for a tool this mode does not offer.
+ */
+export function assertToolAvailable(name: string, availability: ToolAvailability): void {
+  const gate = checkToolAvailability(name, availability);
+  if (gate.status === 'unknown') {
+    throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
+  }
+  if (gate.status === 'blocked') {
+    throw new McpError(ErrorCode.InvalidRequest, gate.reason);
+  }
 }
 
 /** Whether a tool belongs in tools/list and can be dispatched in this mode. */

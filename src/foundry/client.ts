@@ -176,7 +176,9 @@ function restBodyMessage(error: unknown): string | undefined {
 
 /**
  * What a failed REST request says about the bridge:
- * - `unreachable`: no HTTP response (refused, reset, DNS, client timeout);
+ * - `unreachable`: no HTTP response (refused, reset, DNS, client timeout). A
+ *   timeout can also be a running bridge still waiting for Foundry, which
+ *   `checkUnansweredRest` tells apart as `no-foundry-answer`;
  * - `server-error`: an HTTP 5xx — the bridge answered but could not serve the
  *   request, typically because no GM browser client runs the module and its
  *   socket request timed out;
@@ -184,7 +186,7 @@ function restBodyMessage(error: unknown): string | undefined {
  *   was refused; others may work;
  * - `invalid-response`: a 2xx the MCP cannot read (an incompatible bridge).
  */
-function classifyRestFailure(error: unknown): Exclude<RestState, 'ok'> {
+function classifyRestFailure(error: unknown): Exclude<RestState, 'ok' | 'no-foundry-answer'> {
   const status = restStatusOf(error);
   if (status !== undefined) {
     return status >= 500 ? 'server-error' : 'rejected';
@@ -294,8 +296,18 @@ export interface FoundryClientConfig {
   writeEnabled?: boolean;
 }
 
-/** Outcome of the last REST request; see {@link classifyRestFailure}. */
-export type RestState = 'ok' | 'unreachable' | 'server-error' | 'rejected' | 'invalid-response';
+/**
+ * Outcome of the last REST request; see {@link classifyRestFailure}.
+ * `no-foundry-answer` is set only by `checkUnansweredRest`: the request timed
+ * out, yet the bridge itself answers.
+ */
+export type RestState =
+  | 'ok'
+  | 'unreachable'
+  | 'no-foundry-answer'
+  | 'server-error'
+  | 'rejected'
+  | 'invalid-response';
 
 /** Dual mode: bridge calls skipped until a cooldown ends. */
 export interface RestPause {
@@ -333,6 +345,8 @@ export interface ConnectionReport {
     state?: RestState;
     /** Why the last REST request failed; absent when it succeeded. */
     lastError?: string;
+    /** The last REST request failed because FOUNDRY_API_KEY was refused (HTTP 401/403). */
+    keyRejected?: true;
     /** Dual mode: pauses still running; absent when none. */
     paused?: RestPause[];
   };
@@ -346,6 +360,12 @@ export interface ConnectionReport {
  * the pause every call would wait that long before falling back.
  */
 const REST_RETRY_AFTER_MS = 30_000;
+
+/** How long `checkUnansweredRest` waits for the bridge's own status route. */
+const REST_STATUS_TIMEOUT_MS = 3_000;
+
+/** Error codes axios gives a request that got no answer in time. */
+const TIMEOUT_CODES: ReadonlySet<unknown> = new Set(['ECONNABORTED', 'ETIMEDOUT']);
 
 /**
  * Delays between automatic re-logins after a reconnect came back without a
@@ -503,6 +523,9 @@ export class FoundryClient {
   /** Outcome of the last REST request in any mode; undefined before the first. */
   private restState: RestState | undefined;
   private restLastError: string | undefined;
+  /** The last REST failure was a timeout, so the bridge itself may still be up. */
+  private restTimedOut = false;
+  private restKeyRejected = false;
   /** Dual mode: skip every bridge call until this time (transport failure, probe 5xx). */
   private restRetryAfter = 0;
   private restPauseError: string | undefined;
@@ -642,12 +665,51 @@ export class FoundryClient {
       if (this.restLastError !== undefined && this.restState !== 'ok') {
         report.rest.lastError = this.restLastError;
       }
+      if (this.restKeyRejected && this.restState === 'rejected') {
+        report.rest.keyRejected = true;
+      }
       const paused = this.activeRestPauses();
       if (paused.length > 0) {
         report.rest.paused = paused;
       }
     }
     return report;
+  }
+
+  /**
+   * After a REST request that timed out, asks the bridge's own `/api/status`
+   * whether the bridge is up (#338). The bridge answers that route itself, but
+   * holds every other request until a GM browser client replies, so a timeout
+   * alone reads the same with the bridge down and with no GM logged in. When
+   * it answers, the state becomes `no-foundry-answer`; the original error and
+   * any pause stay. Does nothing after any other outcome.
+   *
+   * The check bypasses the recording REST client: it is not the request being
+   * explained, and one that finishes meanwhile must keep its own outcome.
+   */
+  async checkUnansweredRest(): Promise<void> {
+    if (this.restBaseUrl === undefined || !this.hasUnansweredRest()) {
+      return;
+    }
+    try {
+      await axios.get('/api/status', {
+        baseURL: this.restBaseUrl,
+        timeout: REST_STATUS_TIMEOUT_MS,
+        validateStatus: () => true,
+      });
+    } catch {
+      return;
+    }
+    if (this.hasUnansweredRest()) {
+      this.restLinkLive = true;
+      this.restState = 'no-foundry-answer';
+      this.restTimedOut = false;
+    }
+  }
+
+  /** True while the last recorded REST outcome is a timeout. */
+  private hasUnansweredRest(): boolean {
+    return this.restState === 'unreachable' && this.restTimedOut;
   }
 
   /** Pauses still running, whole bridge first. */
@@ -801,6 +863,10 @@ export class FoundryClient {
     const state = classifyRestFailure(error);
     this.restState = state;
     this.restLastError = restErrorSummary(error);
+    const status = restStatusOf(error);
+    this.restKeyRejected = status === 401 || status === 403;
+    this.restTimedOut =
+      state === 'unreachable' && TIMEOUT_CODES.has(describeRestFailure(error).code);
     return state;
   }
 
@@ -1604,8 +1670,15 @@ export class FoundryClient {
    * Emits a Socket.IO event with an acknowledgement callback, resolving the
    * server's response and rejecting on timeout. Mirrors the ack pattern used by
    * the `world` event in {@link connectAndLoadWorld}/{@link refreshWorldData}.
+   *
+   * @param onAck - runs inside the acknowledgement callback, before any later
+   *   packet is handled, and also for an answer that arrives after the timeout
    */
-  private emitWithAck<T>(event: string, payload: unknown): Promise<T> {
+  private emitWithAck<T>(
+    event: string,
+    payload: unknown,
+    onAck?: (response: T) => void,
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const socket = this.socket;
       if (!socket?.connected) {
@@ -1619,6 +1692,10 @@ export class FoundryClient {
       );
       socket.emit(event, payload, (response: T) => {
         clearTimeout(timeout);
+        // An answer to a replaced socket is older than the new snapshot.
+        if (this.socket === socket) {
+          onAck?.(response);
+        }
         resolve(response);
       });
     });
@@ -1653,8 +1730,12 @@ export class FoundryClient {
       action,
       operation: { broadcast: true, pack: null, modifiedTime: Date.now(), ...operation },
     };
+    // Applied in the callback, not after the await: a newer broadcast in the
+    // same read would otherwise be applied first and then overwritten.
     const ack = ModifyDocumentAckSchema.safeParse(
-      await this.emitWithAck<unknown>('modifyDocument', request),
+      await this.emitWithAck<unknown>('modifyDocument', request, (rawAck) =>
+        this.applyOwnWriteToCache(request, rawAck),
+      ),
     );
     if (!ack.success) {
       throw new Error(`Unrecognized modifyDocument acknowledgement for ${action} ${type}`);
@@ -1669,6 +1750,40 @@ export class FoundryClient {
     }
     const primary = responses.find((response) => !response.sideEffect);
     return primary?.result ?? [];
+  }
+
+  /**
+   * Applies a write's acknowledgement to `worldData` (#323). Foundry excludes
+   * the requesting socket from the broadcast, so the ack is the only copy of
+   * our own change, side effects included. Runs before the error check: one
+   * rejected entry does not undo the entries that succeeded.
+   *
+   * An entry that leaves out its type, action or parent takes them from the
+   * request, unless it is a side effect, which concerns some other document.
+   */
+  private applyOwnWriteToCache(
+    request: { type: string; action: string; operation: Record<string, unknown> },
+    rawAck: unknown,
+  ): void {
+    const entries = isRecord(rawAck) && Array.isArray(rawAck.results) ? rawAck.results : [rawAck];
+    for (const entry of entries) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const broadcast = parseDocumentBroadcast(
+        entry.sideEffect === true
+          ? entry
+          : {
+              ...entry,
+              type: request.type,
+              action: request.action,
+              operation: request.operation,
+            },
+      );
+      if (broadcast) {
+        this.applyBroadcastToCache(broadcast);
+      }
+    }
   }
 
   // ==========================================================================
@@ -2487,12 +2602,29 @@ export function worldInfoToFoundry(worldData: WorldData): FoundryWorld {
     title: (w.title as string) || 'Unknown World',
     description: (w.description as string) || '',
     system: (s.id as string) || 'unknown',
-    coreVersion: (r.version as string) || (r.generation as string) || 'unknown',
+    coreVersion: coreVersionOf(w, r),
     systemVersion: (s.version as string) || 'unknown',
     playtime: 0,
     created: new Date().toISOString(),
     modified: new Date().toISOString(),
   };
+}
+
+/**
+ * The Foundry build, e.g. "14.369". The world document carries it; the v14
+ * `release` object has only `generation` and `build` (#339).
+ */
+function coreVersionOf(world: Record<string, unknown>, release: Record<string, unknown>): string {
+  for (const version of [world.coreVersion, release.version]) {
+    if (typeof version === 'string' && version !== '') {
+      return version;
+    }
+  }
+  const { generation, build } = release;
+  if (typeof generation !== 'number') {
+    return 'unknown';
+  }
+  return typeof build === 'number' ? `${generation}.${build}` : String(generation);
 }
 
 export function worldActorToFoundry(a: WorldActor): FoundryActor {
@@ -2509,7 +2641,11 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
     mappedAbilities = {};
     for (const [key, val] of Object.entries(abilitiesRaw)) {
       if (isRecord(val)) {
-        const value = typeof val.value === 'number' ? val.value : 10;
+        // A missing score stays missing: 10 would read as real data (#311).
+        if (typeof val.value !== 'number') {
+          continue;
+        }
+        const { value } = val;
         const entry: { value: number; mod: number; save?: number } = {
           value,
           // dnd5e source data has no `mod`; it is exact from the score (#308).
@@ -2566,12 +2702,35 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
     actor.level = details.level;
   } else if (a.type === 'character') {
     // dnd5e source data has no `details.level`; it is the class-item sum (#308).
+    // dnd5e prepares 0 for a character with no class items; `[]` is that case
+    // only when dnd5e wrote the document, as other systems have no class items (#339).
+    const classless =
+      a._stats?.systemId === 'dnd5e' && a.items?.every((item) => item.type !== 'class');
+    if (classless) {
+      actor.level = 0;
+    }
     const level = characterClassLevel(a.items);
     if (level !== undefined) {
       actor.level = level;
       const attributes = isRecord(sys.attributes) ? sys.attributes : {};
       const prof = typeof attributes.prof === 'number' ? attributes.prof : proficiencyBonus(level);
       actor.attributes = { prof };
+    }
+  }
+
+  const abilities = Object.values(mappedAbilities ?? {});
+  if (abilities.length > 0 && abilities.every((ability) => ability.save === undefined)) {
+    derivedUnavailable.push('saves');
+  }
+
+  if (a.type === 'npc' && typeof details.cr === 'number') {
+    actor.cr = details.cr;
+    const stored = extractNested(sys, 'attributes', 'prof');
+    if (typeof stored === 'number') {
+      actor.attributes = { prof: stored };
+    } else if (!a.items?.some((item) => item.type === 'class')) {
+      // Exact from CR alone; an NPC that also has class levels is left out.
+      actor.attributes = { prof: proficiencyBonus(Math.max(details.cr, 1)) };
     }
   }
 
@@ -2767,6 +2926,9 @@ export function overlayDerivedValues(base: FoundryActor, prepared: FoundryActor)
       abilities[key] = typeof save === 'number' ? { ...ability, save } : ability;
     }
     actor.abilities = abilities;
+    if (Object.values(abilities).some((ability) => ability.save !== undefined)) {
+      unavailable = unavailable.filter((field) => field !== 'saves');
+    }
   }
 
   if (unavailable.length > 0) {

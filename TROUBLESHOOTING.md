@@ -130,7 +130,7 @@ The server provides detailed diagnostics on startup. Look for:
 2. **Module and bridge server**: the module must be enabled in your world, the bridge server running (port `3030` by default), and a Gamemaster logged in through a browser. The module has no published release yet, so install it from a checkout.
 3. **Probe**: Check that `GET <FOUNDRY_REST_URL>/api/world` responds with a JSON object using the `x-api-key` header.
 4. **Known bridge defect**: the bridge's `/api/diagnostics/*` routes do not work yet (laurigates/foundryvtt-local-rest-api#6), so these tools report as unavailable even with a working bridge.
-5. **Scope**: `get_recent_logs`, `search_logs` and `get_system_health` use backend endpoints; `diagnose_errors` is a placeholder and `get_health_status` can return a partial summary.
+5. **Scope**: `get_recent_logs`, `search_logs` and `get_system_health` use backend endpoints; `diagnose_errors` and `get_health_status` work without it and say which part they could not check.
 6. **Writes**: The mutation tools always use the authenticated Socket.IO connection, never the bridge.
 
 ## Environment Configuration

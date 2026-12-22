@@ -97,6 +97,26 @@ describe('handleSearchActors', () => {
     expect(text).toContain('**Wounded** (character) - Level 3 - HP: 20/Unknown');
   });
 
+  it.each([
+    [0.125, '1/8'],
+    [0.5, '1/2'],
+    [0, '0'],
+    [12, '12'],
+  ])('shows CR %d as CR %s instead of an unknown level', async (cr, shown) => {
+    const goblin = buildActor({ name: 'Goblin', type: 'npc', level: undefined, cr });
+    const client = {
+      searchActors: vi.fn().mockResolvedValue({ actors: [goblin], total: 1, page: 1, limit: 10 }),
+      getActor: vi.fn().mockResolvedValue(goblin),
+    } as unknown as FoundryClient;
+
+    const list = getText(await handleSearchActors({}, client));
+    const details = getText(await handleGetActorDetails({ actorId: 'a2' }, client));
+
+    expect(list).toContain(`**Goblin** (npc) - CR ${shown} - HP`);
+    expect(details).toContain(`**CR:** ${shown}`);
+    expect(list + details).not.toContain('Level');
+  });
+
   it('passes through type filter when supplied', async () => {
     const searchResult: ActorSearchResult = { actors: [], total: 0, page: 1, limit: 5 };
     const client = {
@@ -360,7 +380,22 @@ describe('handleGetActorDetails saving throws (REST bridge augment)', () => {
     expect(text).toContain('**Saving Throws:** STR +5, DEX -1');
   });
 
-  it('omits the line when no save total is known (Socket.IO source data)', async () => {
+  it('labels the saves as unavailable when the source data lacks them (#338)', async () => {
+    const client = {
+      getActor: vi.fn().mockResolvedValue(
+        buildActor({
+          abilities: { str: { value: 16, mod: 3 } },
+          derivedUnavailable: ['saves'],
+        }),
+      ),
+    } as unknown as FoundryClient;
+
+    const text = getText(await handleGetActorDetails({ actorId: 'actor-1' }, client));
+
+    expect(text).toContain('**Saving Throws:** not available in Socket.IO mode');
+  });
+
+  it('omits the line when there is no save total and no label', async () => {
     const client = {
       getActor: vi.fn().mockResolvedValue(buildActor()),
     } as unknown as FoundryClient;

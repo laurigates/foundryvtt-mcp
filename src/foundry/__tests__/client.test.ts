@@ -1209,7 +1209,7 @@ describe('FoundryClient', () => {
         expect(actor.derivedUnavailable).toContain('hpMax');
       });
 
-      it('leaves derivedUnavailable unset when every displayed value is present', async () => {
+      it('labels only the save totals when AC and max HP are present (#338)', async () => {
         const raw = sourceCharacter();
         raw.system.attributes = {
           ac: { value: 15, flat: null, calc: 'default', formula: '' },
@@ -1220,10 +1220,74 @@ describe('FoundryClient', () => {
 
         expect(actor.ac).toEqual({ value: 15 });
         expect(actor.hp?.max).toBe(79);
+        expect(actor.derivedUnavailable).toEqual(['saves']);
+      });
+
+      it('leaves derivedUnavailable unset when the source data carries the saves too', async () => {
+        const raw = sourceCharacter();
+        raw.system.attributes = {
+          ac: { value: 15, flat: null, calc: 'default', formula: '' },
+          hp: { value: 51, max: 79, temp: 0 },
+        } as typeof raw.system.attributes;
+        raw.system.abilities = {
+          str: { value: 18, save: 7 },
+        } as unknown as typeof raw.system.abilities;
+
+        const actor = await mapActor(raw);
+
         expect(actor.derivedUnavailable).toBeUndefined();
       });
 
-      it('does not invent a level or proficiency bonus for an NPC', async () => {
+      it('omits an ability with no score instead of reporting 10 (#311)', async () => {
+        const raw = sourceCharacter();
+        raw.system.abilities.str = { value: null } as unknown as { value: number };
+
+        const actor = await mapActor(raw);
+
+        expect(actor.abilities).not.toHaveProperty('str');
+        expect(actor.abilities?.dex).toEqual({ value: 11, mod: 0 });
+      });
+
+      it('reports level 0 for a dnd5e character without class items (#339)', async () => {
+        const classless = { items: [], _stats: { systemId: 'dnd5e' } };
+
+        expect((await mapActor(sourceCharacter(classless))).level).toBe(0);
+        const otherSystem = { ...classless, _stats: { systemId: 'pf2e' } };
+        expect((await mapActor(sourceCharacter(otherSystem))).level).toBeUndefined();
+      });
+
+      it.each([
+        [0.125, 2],
+        [1, 2],
+        [4, 2],
+        [5, 3],
+        [17, 6],
+        [30, 9],
+      ])('derives the proficiency bonus of a CR %d NPC as %i', async (cr, prof) => {
+        const actor = await mapActor({
+          _id: 'actor0000000000n',
+          name: 'NPC',
+          type: 'npc',
+          system: { details: { cr } },
+          items: [],
+        });
+
+        expect(actor.cr).toBe(cr);
+        expect(actor.attributes).toEqual({ prof });
+      });
+
+      it('keeps a source-provided proficiency bonus of an NPC', async () => {
+        const actor = await mapActor({
+          _id: 'actor0000000000n',
+          name: 'NPC',
+          type: 'npc',
+          system: { details: { cr: 1 }, attributes: { prof: 5 } },
+        });
+
+        expect(actor.attributes).toEqual({ prof: 5 });
+      });
+
+      it('reports CR, not a level, for an NPC', async () => {
         const npc = {
           _id: 'actor0000000000n',
           name: 'Source Ogre',
@@ -1239,13 +1303,13 @@ describe('FoundryClient', () => {
         const actor = await mapActor(npc);
 
         expect(actor.level).toBeUndefined();
-        expect(actor.attributes).toBeUndefined();
+        expect(actor.cr).toBe(2);
         expect(actor.hp).toEqual({ value: 59, max: 59 });
         expect(actor.abilities).toEqual({
           str: { value: 19, mod: 4 },
           int: { value: 5, mod: -3 },
         });
-        expect(actor.derivedUnavailable).toBeUndefined();
+        expect(actor.derivedUnavailable).toEqual(['saves']);
       });
     });
 
