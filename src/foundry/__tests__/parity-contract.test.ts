@@ -260,7 +260,7 @@ describe('actor parity: dnd5e character', () => {
   it('labels as unavailable only fields that are known REST-only prepared values', () => {
     // derivedUnavailable is the Socket.IO path's own record of the prepared
     // values it could not compute (#308); each must be a known `prepared` gap.
-    const field = { ac: 'ac.value', hpMax: 'hp.max' } as const;
+    const field = { ac: 'ac.value', hpMax: 'hp.max', saves: 'abilities.*.save' } as const;
     const lines = (socketActor.derivedUnavailable ?? [])
       .map((label) => field[label])
       .filter((path) => KNOWN_GAPS.actor.restOnly[path]?.cause !== 'prepared')
@@ -269,7 +269,7 @@ describe('actor parity: dnd5e character', () => {
           `actor.${path}: Socket.IO labels it unavailable but it is not a known prepared gap`,
       );
     expect(lines, parityMessage(lines)).toEqual([]);
-    expect(socketActor.derivedUnavailable).toEqual(['hpMax', 'ac']);
+    expect(socketActor.derivedUnavailable).toEqual(['hpMax', 'ac', 'saves']);
   });
 
   it('dual mode fills every REST-only field from the bridge and keeps the Socket.IO-only ones', () => {

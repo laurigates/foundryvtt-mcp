@@ -380,7 +380,22 @@ describe('handleGetActorDetails saving throws (REST bridge augment)', () => {
     expect(text).toContain('**Saving Throws:** STR +5, DEX -1');
   });
 
-  it('omits the line when no save total is known (Socket.IO source data)', async () => {
+  it('labels the saves as unavailable when the source data lacks them (#338)', async () => {
+    const client = {
+      getActor: vi.fn().mockResolvedValue(
+        buildActor({
+          abilities: { str: { value: 16, mod: 3 } },
+          derivedUnavailable: ['saves'],
+        }),
+      ),
+    } as unknown as FoundryClient;
+
+    const text = getText(await handleGetActorDetails({ actorId: 'actor-1' }, client));
+
+    expect(text).toContain('**Saving Throws:** not available in Socket.IO mode');
+  });
+
+  it('omits the line when there is no save total and no label', async () => {
     const client = {
       getActor: vi.fn().mockResolvedValue(buildActor()),
     } as unknown as FoundryClient;

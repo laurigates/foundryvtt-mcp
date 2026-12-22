@@ -94,7 +94,7 @@ Fallbacks after a failed bridge call are not shown.
 | `search_logs` | Search logs and show matching entries. | Needs the REST bridge. |
 | `get_system_health` | Fetch backend health/version/module and memory information. | Needs the REST bridge; not full CPU/disk monitoring. |
 | `diagnose_errors` | Format a diagnosis summary. | **Stub**: fixed response, not an actual investigation. |
-| `get_health_status` | Summarize the transport mode, the Socket.IO state, the bridge state (reachable, unreachable, answering with errors, rejected or unusable response, with the last error and running pauses), the world, and the bridge's system health. | System health needs the bridge; can warn about a stale world snapshot. |
+| `get_health_status` | Summarize the transport mode, the Socket.IO state, the bridge state (reachable, unreachable, up without an answer from Foundry, answering with errors, rejected or unusable response, with the last error and running pauses), the world, and the bridge's system health. | System health needs the bridge; can warn about a stale world snapshot. |
 
 ## Mutating tools (11)
 

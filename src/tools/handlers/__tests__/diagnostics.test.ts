@@ -354,6 +354,7 @@ describe('handleGetHealthStatus', () => {
       isConnected: () => connected,
       isWorldDataStale: () => stale,
       getConnectionReport: () => report,
+      checkUnansweredRest: vi.fn(),
       getWorldInfo: vi.fn().mockResolvedValue({
         id: 'test-world',
         title: 'Test World',
@@ -410,6 +411,7 @@ describe('handleGetHealthStatus', () => {
     const failingWorld = {
       isConnected: () => false,
       isWorldDataStale: () => false,
+      checkUnansweredRest: vi.fn(),
       getConnectionReport: (): ConnectionReport => ({
         mode: 'socket',
         socket: { used: true, connected: false },
@@ -534,6 +536,32 @@ describe('handleGetHealthStatus', () => {
       expect(text).toContain(
         '**REST bridge paused:** system-health for 30 s (HTTP 500: Failed to communicate with FoundryVTT server)',
       );
+    });
+
+    it('names the missing GM browser when the bridge is up but Foundry never answered (#338)', async () => {
+      const client = worldClient(
+        true,
+        false,
+        dualReport({
+          configured: true,
+          baseUrl: 'http://bridge:3030',
+          reachable: true,
+          state: 'no-foundry-answer',
+          lastError: 'ECONNABORTED: timeout of 15000ms exceeded',
+        }),
+      );
+      const text = getText(
+        await handleGetHealthStatus({}, client, {
+          getSystemHealth: vi.fn().mockRejectedValue(new Error('timeout')),
+        } as unknown as DiagnosticsClient),
+      );
+
+      expect(client.checkUnansweredRest).toHaveBeenCalled();
+      expect(text).not.toContain('Unreachable');
+      expect(text).toContain(
+        '⚠️ Reachable, but Foundry did not answer through it (http://bridge:3030): ECONNABORTED: timeout of 15000ms exceeded.',
+      );
+      expect(text).toContain('Gamemaster is logged in through a browser');
     });
 
     it('reports a 4xx as a rejected request, not an unreachable bridge', async () => {

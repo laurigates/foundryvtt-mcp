@@ -372,6 +372,11 @@ function formatRestState(rest: ConnectionReport['rest']): string {
       return `✅ Reachable${where}`;
     case 'unreachable':
       return `❌ Unreachable: ${error}`;
+    case 'no-foundry-answer':
+      return (
+        `⚠️ Reachable, but Foundry did not answer through it${where}: ${error}. ` +
+        'Check that a Gamemaster is logged in through a browser with the module enabled'
+      );
     case 'server-error':
       return `⚠️ Reachable, answering with errors${where}: ${error}`;
     case 'rejected':
@@ -423,6 +428,9 @@ export async function handleGetHealthStatus(
       foundryClient.getWorldInfo().catch(() => null),
       diagnosticsClient.getSystemHealth().catch(() => null),
     ]);
+
+    // Tells a bridge that is down from one still waiting for a GM browser.
+    await foundryClient.checkUnansweredRest();
 
     const worldLines = worldInfo
       ? [
