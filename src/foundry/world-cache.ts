@@ -156,9 +156,14 @@ function sanitize(doc: Record<string, unknown>): Record<string, unknown> {
   return clean;
 }
 
+/** Marks a serialized v14 `DataFieldOperator` in an update. */
+const OPERATOR_KEY = '__$OPERATOR$__';
+
 /**
  * Recursively merges `patch` into `target`, matching FoundryVTT's own update
- * semantics: keys merge, arrays replace wholesale, `-=key` deletes `key`.
+ * semantics: keys merge, arrays replace wholesale, `-=key` deletes `key`. v14
+ * sends `{ [OPERATOR_KEY]: 'ForcedDeletion' }` as the value of `key` instead,
+ * and `ForcedReplacement` with a `value` that replaces rather than merges.
  * `null` is a value (an unrolled initiative, a combat with no current turn).
  *
  * Prototype-polluting keys are dropped rather than merged (see
@@ -183,6 +188,15 @@ function mergePatch(target: Record<string, unknown>, patch: Record<string, unkno
     }
     if (key.startsWith('-=')) {
       delete target[key.slice(2)];
+      continue;
+    }
+    const operator = isRecord(value) ? value[OPERATOR_KEY] : undefined;
+    if (operator === 'ForcedDeletion') {
+      delete target[key];
+      continue;
+    }
+    if (operator === 'ForcedReplacement' && isRecord(value)) {
+      target[key] = value.value;
       continue;
     }
     if (isRecord(value) && isRecord(target[key])) {

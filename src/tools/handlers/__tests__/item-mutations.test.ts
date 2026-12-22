@@ -26,7 +26,7 @@ const featWithActivity: FoundryItem = {
 const createMockClient = (overrides: Partial<FoundryClient> = {}): FoundryClient => {
   return {
     createActorItem: vi.fn(async () => sampleItem),
-    updateActorItem: vi.fn(async () => sampleItem),
+    updateActorItem: vi.fn(async () => ({ changed: true, ...sampleItem })),
     deleteActorItem: vi.fn(async () => undefined),
     ...overrides,
   } as unknown as FoundryClient;
@@ -162,7 +162,7 @@ describe('item mutation handlers', () => {
 
     it('round-trips adding an activity to an existing feat (nested merge patch)', async () => {
       const mockClient = createMockClient({
-        updateActorItem: vi.fn(async () => featWithActivity),
+        updateActorItem: vi.fn(async () => ({ changed: true, ...featWithActivity })),
       });
       const patch = {
         activities: {
@@ -179,6 +179,32 @@ describe('item mutation handlers', () => {
       expect(result.content[0].text).toContain('Action Surge');
       expect(result.content[0].text).toContain('activities');
       expect(mockClient.updateActorItem).toHaveBeenCalledWith(VALID_ACTOR_ID, VALID_ITEM_ID, patch);
+    });
+
+    it('prints the ID alone for an item the snapshot does not hold', async () => {
+      const mockClient = createMockClient({
+        updateActorItem: vi.fn(async () => ({ changed: true })),
+      });
+      const result = await handleUpdateActorItem(
+        { actorId: VALID_ACTOR_ID, itemId: VALID_ITEM_ID, patch: { equipped: true } },
+        mockClient,
+      );
+
+      expect(result.content[0].text).not.toContain('undefined');
+      expect(result.content[0].text).toContain(`**Item ID:** ${VALID_ITEM_ID}`);
+    });
+
+    it('does not claim an update when Foundry reported no change', async () => {
+      const mockClient = createMockClient({
+        updateActorItem: vi.fn(async () => ({ changed: false, name: 'Longsword', type: 'weapon' })),
+      });
+      const result = await handleUpdateActorItem(
+        { actorId: VALID_ACTOR_ID, itemId: VALID_ITEM_ID, patch: { equipped: true } },
+        mockClient,
+      );
+
+      expect(result.content[0].text).toContain('Item Not Changed');
+      expect(result.content[0].text).not.toContain('Item Updated');
     });
 
     it('rejects an empty itemId with InvalidParams', async () => {

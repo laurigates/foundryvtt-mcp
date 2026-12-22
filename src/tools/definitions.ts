@@ -295,7 +295,7 @@ export const itemMutationTools = [
   {
     name: 'update_actor_item',
     description:
-      "Apply a JSON merge patch to an item's system data on an actor: nested paths such as activities.{id}.consumption.targets are supported, values are absolute (arrays replace, null deletes). Use when: changing fields on an item the actor already owns, given actorId + itemId. Do not use when: adding a new item (create_actor_item) or removing one (delete_actor_item). Canonical target: D&D 5e v4+ activity schema. " +
+      'Apply a JSON merge patch to an item\'s system data on an actor: nested paths such as activities.{id}.consumption.targets are supported, values are absolute (arrays replace, null is stored and does not delete). To delete a key, prefix its name with "-=" and set it to null, e.g. {"activities": {"-=abc123": null}}. Use when: changing fields on an item the actor already owns, given actorId + itemId. Do not use when: adding a new item (create_actor_item) or removing one (delete_actor_item). Canonical target: D&D 5e v4+ activity schema. ' +
       WRITE_GATE,
     inputSchema: {
       type: 'object',

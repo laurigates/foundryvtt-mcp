@@ -1829,13 +1829,15 @@ export class FoundryClient {
    * @param actorId - 16-char alphanumeric actor document id
    * @param itemId - 16-char alphanumeric item document id
    * @param patch - shallow/nested JSON merge patch applied to `item.system`
-   * @returns the updated item document
+   * @returns the item's id, with its name and type when the snapshot holds the
+   *   item: Foundry answers an update with the changed fields only. `changed` is
+   *   false when it listed no document: nothing differed, or a hook refused it.
    */
   async updateActorItem(
     actorId: string,
     itemId: string,
     patch: Record<string, unknown>,
-  ): Promise<FoundryItem> {
+  ): Promise<{ changed: boolean; name?: string; type?: string }> {
     this.assertWriteable();
     if (!FOUNDRY_ID_PATTERN.test(actorId)) {
       throw new Error(`Invalid actorId format: ${actorId}`);
@@ -1849,7 +1851,11 @@ export class FoundryClient {
       diff: true,
       recursive: true,
     });
-    return result[0] as FoundryItem;
+    const item = this.worldData?.actors
+      .find((actor) => actor._id === actorId)
+      ?.items?.find((owned) => owned._id === itemId);
+    const changed = result.length > 0;
+    return item ? { changed, name: item.name, type: item.type } : { changed };
   }
 
   /**

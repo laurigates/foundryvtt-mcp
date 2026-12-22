@@ -69,6 +69,7 @@ describe('scripts/test-connection.ts', () => {
   });
 
   afterEach(() => {
+    process.exitCode = undefined;
     vi.restoreAllMocks();
     constructed.length = 0;
     for (const key of Object.keys(foundry)) {
@@ -110,6 +111,7 @@ describe('scripts/test-connection.ts', () => {
 
     expect(output).toContain('on the local roller');
     expect(output).toContain('Dice rolling: ✅');
+    expect(process.exitCode).toBeUndefined();
     expect(output).toContain(`REST bridge: ❌ unreachable (${DUAL.restUrl}): connect ECONNREFUSED`);
   });
 
@@ -119,6 +121,8 @@ describe('scripts/test-connection.ts', () => {
     expect(output).toContain('Transport: 🌐 REST only (deprecated)');
     expect(output).toContain('FOUNDRY_REST_URL is not');
     expect(output).toContain('Dice rolling: ❌');
+    // The setup wizard reads the outcome from the exit code.
+    expect(process.exitCode).toBe(1);
     expect(output).not.toContain('Socket.IO: ');
   });
 
