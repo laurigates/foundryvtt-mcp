@@ -127,9 +127,9 @@ The server provides detailed diagnostics on startup. Look for:
 **Symptoms**: Health monitoring and log tools fail
 **Solutions**:
 1. **Bridge configured**: log and system-health tools need the optional REST bridge ([laurigates/foundryvtt-local-rest-api](https://github.com/laurigates/foundryvtt-local-rest-api)). Set `FOUNDRY_API_KEY` and `FOUNDRY_REST_URL` alongside the Socket.IO credentials; `get_health_status` shows the mode and whether the bridge is reachable. See the [configuration guide](docs/guides/configuration.md#optional-rest-bridge-augment).
-2. **Module and bridge server**: the module must be enabled in your world, the bridge server running (port `3030` by default), and a Gamemaster logged in through a browser. The module has no published release yet, so install it from a checkout.
+2. **Module and bridge server**: the module must be enabled in your world, the bridge server running (port `3030` by default), and a Gamemaster logged in through a browser. Install the module from its manifest URL: `https://github.com/laurigates/foundryvtt-local-rest-api/releases/latest/download/module.json`.
 3. **Probe**: Check that `GET <FOUNDRY_REST_URL>/api/world` responds with a JSON object using the `x-api-key` header.
-4. **Known bridge defect**: the bridge's `/api/diagnostics/*` routes do not work yet (laurigates/foundryvtt-local-rest-api#6), so these tools report as unavailable even with a working bridge.
+4. **Bridge version**: the `/api/diagnostics/*` routes work from bridge v2.1.0 (laurigates/foundryvtt-local-rest-api#6). With an older one these tools report as unavailable; update the module and the bridge server.
 5. **Scope**: `get_recent_logs`, `search_logs` and `get_system_health` use backend endpoints; `diagnose_errors` and `get_health_status` work without it and say which part they could not check.
 6. **Writes**: The mutation tools always use the authenticated Socket.IO connection, never the bridge.
 
