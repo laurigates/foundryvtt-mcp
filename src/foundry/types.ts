@@ -828,6 +828,8 @@ export interface WorldScene {
   navigation: boolean;
   img?: string;
   background?: Record<string, unknown>;
+  initialLevel?: string | null;
+  levels?: Array<Record<string, unknown>>;
   width: number;
   height: number;
   padding: number;

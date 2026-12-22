@@ -340,6 +340,8 @@ describe('mapRestScene', () => {
       active: true,
       navigation: true,
       img: 'maps/docks.webp',
+      background: 'maps/docks.webp',
+      grid: sceneDetail.grid,
       width: 4000,
       height: 3000,
       padding: 0,
@@ -348,6 +350,16 @@ describe('mapRestScene', () => {
       globalLight: false,
       darkness: 0.25,
     });
+  });
+
+  it('preserves older bridge results when background and grid metadata are absent or invalid', () => {
+    const scene = mapRestScene(
+      ok({ ...sceneDetail, background: { src: 42 }, grid: { type: 'square' } }),
+      '/api/scenes/sceneaaaaaaaaaaa',
+    );
+    expect(scene.img).toBe('maps/docks.webp');
+    expect(scene.background).toBeUndefined();
+    expect(scene.grid).toBeUndefined();
   });
 
   it('reports "No active scene" for the module answer data: null', () => {
