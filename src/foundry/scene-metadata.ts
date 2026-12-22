@@ -10,6 +10,10 @@ const SceneGridSchema = z.object({
   distance: z.number().nonnegative(),
   units: z.string(),
 });
+const SceneEnvironmentSchema = z.object({
+  darknessLevel: z.number().optional().catch(undefined),
+  globalLight: z.object({ enabled: z.boolean() }).optional().catch(undefined),
+});
 const SceneBackgroundSchema = z.object({
   src: z.string().refine((value) => value.trim().length > 0),
 });
@@ -20,6 +24,23 @@ export function readSceneGrid(value: unknown): FoundryScene['grid'] {
 
 export function readSceneBackground(value: unknown): string | undefined {
   return SceneBackgroundSchema.safeParse(value).data?.src;
+}
+
+/**
+ * Scene lighting from the source document: under `environment` in v13 and v14,
+ * at the top level in older builds (#344). `darkness` is left out when the
+ * scene has neither, so the caller can say so.
+ */
+function sceneLighting(s: WorldScene): Pick<FoundryScene, 'globalLight' | 'darkness'> {
+  const environment = SceneEnvironmentSchema.safeParse(s.environment).data;
+  const lighting: Pick<FoundryScene, 'globalLight' | 'darkness'> = {
+    globalLight: environment?.globalLight?.enabled ?? s.globalLight === true,
+  };
+  const darkness = environment?.darknessLevel ?? s.darkness;
+  if (typeof darkness === 'number') {
+    lighting.darkness = darkness;
+  }
+  return lighting;
 }
 
 export function worldSceneToFoundry(s: WorldScene): FoundryScene {
@@ -33,8 +54,7 @@ export function worldSceneToFoundry(s: WorldScene): FoundryScene {
     padding: s.padding,
     shiftX: 0,
     shiftY: 0,
-    globalLight: s.globalLight,
-    darkness: s.darkness,
+    ...sceneLighting(s),
   };
   const levels = Array.isArray(s.levels) ? s.levels : [];
   const initialLevel = s.initialLevel
