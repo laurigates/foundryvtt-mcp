@@ -242,7 +242,7 @@ function makeHealth(overrides: Record<string, unknown> = {}): SystemHealth {
       },
       connectedClients: 3,
     },
-    logs: { bufferSize: 500, recentErrors: 2, recentWarnings: 5, errorRate: 0.1 },
+    logs: { bufferSize: 500, recentErrors: 2, recentWarnings: 5, errorRate: 0.004 },
     status: 'healthy',
     ...overrides,
   });
@@ -281,7 +281,18 @@ describe('handleGetSystemHealth', () => {
     expect(text).toContain('**Recent Errors:** 2');
     expect(text).toContain('**Recent Warnings:** 5');
     expect(text).toContain('**Buffer:** 500 entries');
-    expect(text).toContain('**Error Rate:** 0.1%');
+    expect(text).toContain('**Error Rate:** 0.4%');
+  });
+
+  it('prints the bridge error-rate fraction as a rounded percentage (#348)', async () => {
+    const logs = {
+      bufferSize: 399,
+      recentErrors: 4,
+      recentWarnings: 0,
+      errorRate: 0.010025062656641603,
+    };
+    const text = getText(await handleGetSystemHealth({}, healthClient(makeHealth({ logs }))));
+    expect(text).toContain('**Error Rate:** 1.0%');
   });
 
   it('renders no "N/A" placeholders for a fully populated payload', async () => {
