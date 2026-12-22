@@ -181,6 +181,19 @@ describe('item mutation handlers', () => {
       expect(mockClient.updateActorItem).toHaveBeenCalledWith(VALID_ACTOR_ID, VALID_ITEM_ID, patch);
     });
 
+    it('prints the ID alone for an item the snapshot does not hold', async () => {
+      const mockClient = createMockClient({
+        updateActorItem: vi.fn(async () => ({ _id: VALID_ITEM_ID })),
+      });
+      const result = await handleUpdateActorItem(
+        { actorId: VALID_ACTOR_ID, itemId: VALID_ITEM_ID, patch: { equipped: true } },
+        mockClient,
+      );
+
+      expect(result.content[0].text).not.toContain('undefined');
+      expect(result.content[0].text).toContain(`**Item ID:** ${VALID_ITEM_ID}`);
+    });
+
     it('rejects an empty itemId with InvalidParams', async () => {
       const mockClient = createMockClient();
       await expect(

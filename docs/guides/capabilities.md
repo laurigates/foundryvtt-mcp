@@ -104,7 +104,7 @@ The following tools **are implemented and routed**. Every write is gated by `FOU
 | --- | --- | --- |
 | `update_actor_attributes` | Set absolute dot-path values under `actor.system` (HP, currency, slots, etc.). | Not a general-purpose Actor editor or relative damage/healing operation; some game-stat bounds are validated. |
 | `create_actor_item` | Create an inline Item embedded in an existing Actor. | `source.type=compendium` is **rejected at runtime** despite appearing in the input schema. |
-| `update_actor_item` | JSON-merge-patch the `system` data of an owned item. | Needs actor ID and embedded item ID; arrays replace, `null` removes fields. |
+| `update_actor_item` | JSON-merge-patch the `system` data of an owned item. | Needs actor ID and embedded item ID; arrays replace; `null` is stored, and a `-=key` entry removes `key`. |
 | `delete_actor_item` | Delete an item owned by an Actor. | **Destructive; no built-in undo.** Confirm exact IDs before use. |
 | `create_journal_entry` | Create a JournalEntry with one or more text pages. | Optional folder and visibility; defaults to GM-only. No corresponding existing-journal edit/delete tool. |
 | `start_combat` | Create Combat and add combatants from chosen/current scene tokens. | Does **not** check for an existing encounter, so can create a second combat. |

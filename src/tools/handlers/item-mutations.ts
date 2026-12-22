@@ -97,16 +97,16 @@ export async function handleUpdateActorItem(
   }
 
   return withToolError('update item', async () => {
-    const updatedItem = await foundryClient.updateActorItem(actorId, itemId, patch);
+    const { name, type } = await foundryClient.updateActorItem(actorId, itemId, patch);
+    const itemLine = name === undefined ? '' : `\n**Item:** ${name} (${type})`;
 
     return {
       content: [
         {
           type: 'text',
           text: `⚔️ **Item Updated**
-**Actor:** ${actorId}
-**Item:** ${updatedItem.name} (${updatedItem.type})
-**Item ID:** ${updatedItem._id}
+**Actor:** ${actorId}${itemLine}
+**Item ID:** ${itemId}
 **Patched keys:** ${Object.keys(patch).join(', ') || '(none)'}
 
 _JSON merge patch applied to item.system. Canonical target: D&D 5e v4+ activity schema (e.g. activities.{id}.consumption.targets)._`,

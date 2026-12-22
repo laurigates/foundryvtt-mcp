@@ -75,6 +75,19 @@ describe('own writes (#323)', () => {
     expect(world.actors[0]?.items?.map((item) => item.name)).toEqual(['Shield']);
   });
 
+  it('names the updated item although Foundry answers with the changed fields only', async () => {
+    const { client } = clientOver(
+      { actors: [actorWithItem()] },
+      { result: [{ _id: ITEM, system: { quantity: 3 } }] },
+      { result: [] },
+    );
+
+    const named = { _id: ITEM, name: 'Sword', type: 'weapon' };
+    expect(await client.updateActorItem(ACTOR, ITEM, { quantity: 3 })).toEqual(named);
+    // Nothing changed, so nothing is listed.
+    expect(await client.updateActorItem(ACTOR, ITEM, { quantity: 3 })).toEqual(named);
+  });
+
   it('applies every entry of a v14 { results } acknowledgement', async () => {
     const { client, world } = clientOver(
       { combats: [{ _id: OLD_COMBAT, active: true }] },

@@ -101,6 +101,7 @@ async function testConnection() {
       console.log('✅ Connection successful!\n');
     } else {
       console.log('❌ Connection failed\n');
+      process.exitCode = 1;
       return;
     }
 
@@ -124,6 +125,10 @@ async function testConnection() {
       }
     } catch (error) {
       console.log(`❌ Dice rolling failed: ${error instanceof Error ? error.message : error}\n`);
+    }
+    if (!diceOk) {
+      // Callers such as the setup wizard see the outcome only in the exit code.
+      process.exitCode = 1;
     }
 
     // Test actor search
