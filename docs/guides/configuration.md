@@ -27,12 +27,12 @@ cp .env.example .env
 | `FOUNDRY_WRITE_ENABLED` | `false` | Allow the mutating MCP tools **only** with an active authenticated Socket.IO connection and Foundry GM/owner permissions. |
 | `LOG_LEVEL` | `info` | Logging verbosity (`debug`, `info`, `warn`, `error`) |
 | `NODE_ENV` | `development` | Environment mode |
-| `FOUNDRY_TIMEOUT` | `10000` | Request timeout in ms |
-| `FOUNDRY_RETRY_ATTEMPTS` | `3` | Retry failed requests |
-| `FOUNDRY_RETRY_DELAY` | `1000` | Delay between retries in ms |
+| `FOUNDRY_TIMEOUT` | `10000` | Request timeout in ms (minimum 1) |
+| `FOUNDRY_RETRY_ATTEMPTS` | `3` | Retries after a failed request (minimum 0) |
+| `FOUNDRY_RETRY_DELAY` | `1000` | Delay between retries in ms (minimum 1) |
 | `CACHE_ENABLED` | `true` | Enable response caching |
-| `CACHE_TTL_SECONDS` | `300` | Cache duration in seconds |
-| `CACHE_MAX_SIZE` | — | Maximum cache entries |
+| `CACHE_TTL_SECONDS` | `300` | Cache duration in seconds (minimum 1) |
+| `CACHE_MAX_SIZE` | `1000` | Maximum cache entries (minimum 1) |
 
 ## Server Settings
 
