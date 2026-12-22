@@ -78,9 +78,10 @@ lists, per capability, the sources that can serve it and the preferred one, and
 maps every tool to its capabilities. `src/tools/availability.ts` derives
 `tools/list` and the CallTool gate from it; `FoundryClient` routes reads with it.
 Write tools are offered only in a mode with Socket.IO (`socket` or `dual`) **and**
-with `FOUNDRY_WRITE_ENABLED=true`; the live connection is checked at call time. A direct `CallTool` for a hidden tool is rejected
-with a reason naming the actual cause; a name absent from the table falls
-through to the router's "Unknown tool" error. The per-mode result is recorded in
+with `FOUNDRY_WRITE_ENABLED=true`; the live connection is checked at call time.
+A direct `CallTool` for a hidden tool is rejected
+with a reason naming the actual cause; a name absent from the table is rejected
+as "Unknown tool" even if the router handles it. The per-mode result is recorded in
 `docs/guides/capabilities.md` and pinned by
 `src/tools/__tests__/capability-matrix.test.ts`; field differences between the
 transports are `KNOWN_GAPS` in `src/foundry/parity.ts`.

@@ -111,10 +111,24 @@ describe.skipIf(missing.length > 0)(title, () => {
       'the bridge did not serve the dual client (a GM browser client must run the module)',
     ).toBe('ok');
 
-    const characters = (dual.getWorldData()?.actors ?? [])
-      .filter((actor) => actor.type === 'character')
-      .slice(0, MAX_ACTORS);
+    const characters = (dual.getWorldData()?.actors ?? []).filter(
+      (actor) => actor.type === 'character',
+    );
     for (const raw of characters) {
+      if (compared.length === MAX_ACTORS) {
+        break;
+      }
+      // A class item whose data fails validation in the browser is missing from
+      // the prepared actor, level included. That is broken world data, not a
+      // difference between the transports (#339).
+      const { data: answer } = await rest.restGet(`/api/actors/${raw._id}`);
+      const prepared = (answer as { data?: { items?: Array<{ type: string }> } }).data?.items;
+      const classes = (items: Array<{ type: string }> | undefined) =>
+        (items ?? []).filter((item) => item.type === 'class').length;
+      if (classes(prepared) < classes(raw.items)) {
+        console.warn(`parity: skipped ${raw._id}, a class item failed to prepare`);
+        continue;
+      }
       compared.push({
         id: raw._id,
         socket: worldActorToFoundry(raw),

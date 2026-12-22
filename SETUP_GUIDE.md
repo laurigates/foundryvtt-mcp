@@ -107,14 +107,15 @@ The optional **REST bridge** ([laurigates/foundryvtt-local-rest-api](https://git
 
 ### Optional: Diagnostics Tools
 
-The log and system-health tools need the optional **REST bridge** ([laurigates/foundryvtt-local-rest-api](https://github.com/laurigates/foundryvtt-local-rest-api): a Foundry module plus a bridge server). Five diagnostic tools exist (including a `diagnose_errors` placeholder and a `get_health_status` summary that works without the bridge):
+The log and system-health tools need the optional **REST bridge** ([laurigates/foundryvtt-local-rest-api](https://github.com/laurigates/foundryvtt-local-rest-api): a Foundry module plus a bridge server). Five diagnostic tools exist (`diagnose_errors` and `get_health_status` also work without the bridge, with less detail):
 
 - `get_recent_logs` - Retrieve filtered FoundryVTT logs
 - `search_logs` - Search logs by pattern, listing the matching entries
 - `get_system_health` - Server health status with versions, user/module counts, memory and log error counts (no CPU or disk metrics)
-- `diagnose_errors` - **stub**: returns a fixed "no errors detected" summary
+- `diagnose_errors` - Connection problems with suggestions, plus the errors Foundry logged in the last hour (that part needs the bridge)
 - `get_health_status` - Comprehensive health diagnostics: the transport mode, the Socket.IO
-  state and the bridge state (reachable, unreachable, answering with errors, rejected or
+  state and the bridge state (reachable, unreachable, up without an answer from Foundry,
+  answering with errors, rejected or
   unusable response, with the last error and any running pauses)
 
 To enable it:
