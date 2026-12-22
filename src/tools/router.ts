@@ -299,7 +299,7 @@ export async function routeToolRequest(
       }
       return handleLookupRule(args as { query: string; system?: string }, foundryClient);
 
-    // Diagnostics tools (require REST API module)
+    // Diagnostics tools (the log and system-health tools need the REST bridge)
     case 'get_recent_logs':
       return handleGetRecentLogs(args, diagnosticsClient);
     case 'search_logs':

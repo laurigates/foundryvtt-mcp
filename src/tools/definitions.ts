@@ -17,6 +17,14 @@ const WRITE_GATE =
   'WRITE: mutates the live world. Requires FOUNDRY_WRITE_ENABLED=true (default false) and an active Socket.IO connection, and is refused otherwise; Foundry additionally enforces GM/owner permission on the document.';
 
 /**
+ * Shared clause for the tools only the REST bridge can serve (the capabilities
+ * with `rest` as their one source in `foundry/capabilities.ts`). The deprecated
+ * REST-only mode also serves them, but is not worth recommending to a model.
+ */
+const BRIDGE_REQUIRED =
+  'Requires the REST bridge: FOUNDRY_API_KEY and FOUNDRY_REST_URL next to the Socket.IO credentials.';
+
+/**
  * Extra clause for destructive tools (data removal that this server cannot undo).
  */
 const CONFIRM_FIRST =
@@ -31,7 +39,7 @@ const CONFIRM_FIRST =
  * *listed*, so a divergence would be invisible.
  */
 export const ROLL_DICE_DESCRIPTION =
-  'Roll dice and return the total with a per-term breakdown. Dice terms and whole numbers joined by + or -, with whitespace allowed anywhere ("1d20+5", "1d20 + 5", "1d20+5+3", "2d6 + 1d4", "3d6"; a count-less "d20" means one die), always work and every term counts towards the total - that is the portable grammar, safe on either transport. Multiplication and Foundry modifier syntax such as "4d6kh3" or "1d20r1" are rejected on both transports, with an error naming the offending character and its position, never dropped from the total in silence. Parentheses are the one difference: with FOUNDRY_API_KEY set the formula goes to FoundryVTT\'s own Roll engine, which evaluates them, while the default Socket.IO transport rolls locally and rejects them by name - and a REST roll that cannot reach the server falls back to that same local roller, so a parenthesised formula can still fail there. The result\'s Source line says which roller produced it: "FoundryVTT server" or the local roller. Prefer the expanded form when it matters. Use when: the user asks for a check, save, attack, damage, or any random result.';
+  'Roll dice and return the total with a per-term breakdown. Dice terms and whole numbers joined by + or -, with whitespace allowed anywhere ("1d20+5", "1d20 + 5", "1d20+5+3", "2d6 + 1d4", "3d6"; a count-less "d20" means one die), always work and every term counts towards the total - that is the portable grammar, safe on either transport. Multiplication and Foundry modifier syntax such as "4d6kh3" or "1d20r1" are rejected on both transports, with an error naming the offending character and its position, never dropped from the total in silence. Parentheses are the one difference: with the REST bridge configured (FOUNDRY_API_KEY and FOUNDRY_REST_URL) the formula goes to FoundryVTT\'s own Roll engine, which evaluates them, while Socket.IO mode rolls locally and rejects them by name - and a roll the bridge does not answer falls back to that same local roller, so a parenthesised formula can still fail there. The result\'s Source line says which roller produced it: "FoundryVTT server" or the local roller. Prefer the expanded form when it matters. Use when: the user asks for a check, save, attack, damage, or any random result.';
 
 /**
  * Dice rolling tool definitions
@@ -144,7 +152,7 @@ export const itemTools = [
   {
     name: 'search_items',
     description:
-      'Search item documents in the world by name, optionally filtered by type. Returns name, type and rarity per match (rarity shows "Common" when the system records none); price is not available and always prints "Unknown price", and the rarity filter is ignored unless the REST API module is configured (FOUNDRY_API_KEY). Item ids are not printed - read the foundry://items resource, whose JSON lists up to the first 100 items with their _id (not exhaustive in larger worlds). Use when: checking whether an item exists in the world. Do not use when: searching compendium packs (use search_compendium) or listing what one actor carries (this searches world items, not owned items).',
+      'Search item documents in the world by name, optionally filtered by type. Returns name, type and rarity per match (rarity shows "Common" when the system records none); price is not available and always prints "Unknown price", and the rarity filter is ignored: items are read over Socket.IO, with or without the REST bridge, and only the deprecated REST-only mode applies it. Item ids are not printed - read the foundry://items resource, whose JSON lists up to the first 100 items with their _id (not exhaustive in larger worlds). Use when: checking whether an item exists in the world. Do not use when: searching compendium packs (use search_compendium) or listing what one actor carries (this searches world items, not owned items).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -159,7 +167,7 @@ export const itemTools = [
         rarity: {
           type: 'string',
           description:
-            'Item rarity filter (common, uncommon, rare, etc.). Applied only in REST API mode (FOUNDRY_API_KEY); ignored on the default Socket.IO path.',
+            'Item rarity filter (common, uncommon, rare, etc.). Applied only in the deprecated REST-only mode; ignored in Socket.IO and dual mode.',
         },
         limit: {
           type: 'number',
@@ -180,7 +188,9 @@ export const compendiumTools = [
   {
     name: 'search_compendium',
     description:
-      'Search FoundryVTT compendium packs by name and metadata; searches all enabled packs unless compendiumId scopes it to one pack. Use when: looking up spells, monsters, or equipment that are not yet present in the world. Do not use when: the document already exists in the world - use search_items or search_world. Requires the REST API module (FOUNDRY_API_KEY); without it the search returns no results instead of failing.',
+      'Search FoundryVTT compendium packs by name and metadata; searches all enabled packs unless compendiumId scopes it to one pack. Use when: looking up spells, monsters, or equipment that are not yet present in the world. Do not use when: the document already exists in the world - use search_items or search_world. ' +
+      BRIDGE_REQUIRED +
+      ' While the bridge is down, dual mode returns no results with a note saying why, so an empty answer with that note is not a miss.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -429,7 +439,9 @@ export const diagnosticsTools = [
   {
     name: 'get_recent_logs',
     description:
-      'Get recent FoundryVTT server log entries, optionally filtered by level or since a timestamp. Use when: investigating an error or recent server behaviour. Do not use when: you have a specific term to look for - use search_logs. Requires the REST API module (FOUNDRY_API_KEY); fails without it.',
+      'Get recent FoundryVTT server log entries, optionally filtered by level or since a timestamp. Use when: investigating an error or recent server behaviour. Do not use when: you have a specific term to look for - use search_logs. ' +
+      BRIDGE_REQUIRED +
+      ' Fails while the bridge is down.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -455,7 +467,9 @@ export const diagnosticsTools = [
   {
     name: 'search_logs',
     description:
-      'Search the FoundryVTT server logs for a query string and list the matching entries. Use when: hunting a specific error message, stack trace, or module name. Do not use when: you just want the latest entries - use get_recent_logs. The reported match count is the server\'s total for the query, while limit caps how many of those entries are rendered (default 50, hard cap 1000). Level filtering accepts info, warn and error; "debug" is not a level this log store records, so it is reported back as unsupported and no level filter is applied. Requires the REST API module (FOUNDRY_API_KEY); fails without it.',
+      'Search the FoundryVTT server logs for a query string and list the matching entries. Use when: hunting a specific error message, stack trace, or module name. Do not use when: you just want the latest entries - use get_recent_logs. The reported match count is the server\'s total for the query, while limit caps how many of those entries are rendered (default 50, hard cap 1000). Level filtering accepts info, warn and error; "debug" is not a level this log store records, so it is reported back as unsupported and no level filter is applied. ' +
+      BRIDGE_REQUIRED +
+      ' Fails while the bridge is down.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -481,7 +495,9 @@ export const diagnosticsTools = [
   {
     name: 'get_system_health',
     description:
-      "Get the FoundryVTT server's health report: the overall status (healthy, warning, or critical), FoundryVTT and game-system versions, world id and uptime, active/total user counts with the number of GMs, active/installed module counts, connected clients, heap and RSS memory, and the log buffer size with recent error/warning counts and error rate. CPU and disk are not reported - the diagnostics response models no such fields - and the uptime and memory lines are omitted when the server does not supply them. Use when: you want the server's own view of its health. Do not use when: you also want connection and world status - use get_health_status. Requires the REST API module (FOUNDRY_API_KEY); fails without it.",
+      "Get the FoundryVTT server's health report: the overall status (healthy, warning, or critical), FoundryVTT and game-system versions, world id and uptime, active/total user counts with the number of GMs, active/installed module counts, connected clients, heap and RSS memory, and the log buffer size with recent error/warning counts and error rate. CPU and disk are not reported - the diagnostics response models no such fields - and the uptime and memory lines are omitted when the server does not supply them. Use when: you want the server's own view of its health. Do not use when: you also want connection and world status - use get_health_status. " +
+      BRIDGE_REQUIRED +
+      ' Fails while the bridge is down.',
     inputSchema: {
       type: 'object',
       properties: {},
@@ -505,7 +521,7 @@ export const diagnosticsTools = [
   {
     name: 'get_health_status',
     description:
-      "Get a combined health report: MCP-to-FoundryVTT connection state, world title/system/core version, and the server's health status with its active/total user counts, uptime, heap memory and recent error/warning counts. The world section is prefixed with a stale marker when the cached snapshot stopped following live document changes - typically a dropped connection, whose missed updates are never replayed - and refresh_world_data resyncs it. The connection line is a live read of the socket on the default Socket.IO transport, so it follows a link that drops or comes back in both directions; with FOUNDRY_API_KEY set there is no socket and it reports the outcome of the last REST request instead, not a live probe, so a server that went away between requests still reads as connected until the next request fails. Uptime and memory are omitted when the server does not report them; CPU, disk and playtime are not reported at all. Degrades gracefully - sections that need the REST API module (FOUNDRY_API_KEY) report as unavailable rather than failing. Use when: first checking which world is loaded and whether the server reports itself healthy.",
+      "Get a combined health report: MCP-to-FoundryVTT connection state, world title/system/core version, and the server's health status with its active/total user counts, uptime, heap memory and recent error/warning counts. The world section is prefixed with a stale marker when the cached snapshot stopped following live document changes - typically a dropped connection, whose missed updates are never replayed - and refresh_world_data resyncs it. The connection lines name the transport mode and then report Socket.IO and the REST bridge separately. Socket.IO is a live read of the socket, so it follows a link that drops or comes back. The bridge line is the outcome of the last bridge request (reachable, unreachable, answering with errors, ...) plus any pause after a failure; a bridge problem does not affect the Socket.IO tools. In the deprecated REST-only mode there is no socket and the connection line follows the last REST request. Uptime and memory are omitted when the server does not report them; CPU, disk and playtime are not reported at all. Degrades gracefully - the server health section needs the REST bridge (FOUNDRY_API_KEY and FOUNDRY_REST_URL) and reports as unavailable without it rather than failing. Use when: first checking which world is loaded and whether the server reports itself healthy.",
     inputSchema: {
       type: 'object',
       properties: {},

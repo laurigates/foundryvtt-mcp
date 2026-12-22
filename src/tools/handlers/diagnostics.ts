@@ -279,7 +279,7 @@ ${performanceLines.join('\n')}
 - **Buffer:** ${logs.bufferSize} entries
 - **Recent Errors:** ${logs.recentErrors}
 - **Recent Warnings:** ${logs.recentWarnings}
-- **Error Rate:** ${logs.errorRate}%`,
+- **Error Rate:** ${(logs.errorRate * 100).toFixed(1)}%`,
         },
       ],
     };

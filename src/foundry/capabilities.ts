@@ -35,10 +35,17 @@ export type Capability =
   | 'local';
 
 export interface CapabilitySpec {
-  /** Sources that can serve the capability, in fallback order after `preferred`. */
+  /** Sources that can serve the capability; which of them are tried depends on `fallsBack`. */
   readonly sources: readonly DataSource[];
-  /** Tried first whenever the mode has it. */
+  /** Used whenever the mode has it; the next configured source otherwise. */
   readonly preferred: DataSource;
+  /**
+   * Whether `FoundryClient` tries the next configured source after the first
+   * one fails. Without it a capability has one source per mode: `rest` in
+   * `actors` below serves REST-only mode and is never tried in dual mode,
+   * where the snapshot is present whenever Socket.IO has connected (#332).
+   */
+  readonly fallsBack?: true;
 }
 
 export const CAPABILITY_SOURCES: Readonly<Record<Capability, CapabilitySpec>> = {
@@ -49,14 +56,14 @@ export const CAPABILITY_SOURCES: Readonly<Record<Capability, CapabilitySpec>> = 
    * browser client has them, so the bridge is preferred; Socket.IO falls back
    * to what is exact from source data (#309) and labels the rest (#308).
    */
-  'actor-derived': { sources: ['rest', 'socket'], preferred: 'rest' },
+  'actor-derived': { sources: ['rest', 'socket'], preferred: 'rest', fallsBack: true },
   items: { sources: ['socket', 'rest'], preferred: 'socket' },
   scenes: { sources: ['socket', 'rest'], preferred: 'socket' },
   'world-info': { sources: ['socket', 'rest'], preferred: 'socket' },
   /** Combat, chat, users, journals, world search and counts: the cached snapshot. */
   'world-snapshot': { sources: ['socket'], preferred: 'socket' },
   /** Foundry's own Roll engine via the bridge, else the local roller. */
-  dice: { sources: ['rest', 'local'], preferred: 'rest' },
+  dice: { sources: ['rest', 'local'], preferred: 'rest', fallsBack: true },
   compendium: { sources: ['rest'], preferred: 'rest' },
   logs: { sources: ['rest'], preferred: 'rest' },
   'system-health': { sources: ['rest'], preferred: 'rest' },
@@ -123,15 +130,16 @@ export function configuredSources(mode: TransportMode): ReadonlySet<DataSource> 
 }
 
 /**
- * The sources to try for a capability in this mode, preferred first, then the
- * remaining configured sources in table order. Empty when the mode cannot
- * serve the capability at all.
+ * The sources the client tries for a capability in this mode, in order: the
+ * preferred one (or the first configured one), then the rest in table order
+ * when the capability falls back. Empty when the mode cannot serve it at all.
  */
 export function sourceOrder(capability: Capability, mode: TransportMode): DataSource[] {
-  const { sources, preferred } = CAPABILITY_SOURCES[capability];
+  const { sources, preferred, fallsBack } = CAPABILITY_SOURCES[capability];
   const configured = configuredSources(mode);
   const ordered = [preferred, ...sources.filter((source) => source !== preferred)];
-  return ordered.filter((source) => configured.has(source));
+  const available = ordered.filter((source) => configured.has(source));
+  return fallsBack ? available : available.slice(0, 1);
 }
 
 /** The first source to try for a capability in this mode, if any. */
