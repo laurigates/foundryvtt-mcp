@@ -327,7 +327,7 @@ function formatErrorAnalysis(diagnosis: ErrorDiagnosis, category: string | undef
   }
   if (entries.length > 0) {
     sections.push(`**Latest:**\n${entries.join('\n')}`);
-  } else if (totalErrors > 0) {
+  } else if (totalErrors > 0 && category !== undefined) {
     sections.push(`None of the latest entries match "${category}".`);
   }
   if (suggestions.length > 0) {

@@ -748,6 +748,12 @@ describe('handleDiagnoseErrors (#318)', () => {
     expect(text).toContain('None of the latest entries match "permission".');
   });
 
+  it('names no category when none was given and the bridge lists no entries', async () => {
+    const { text } = await diagnose(healthyDual, async () => ({ ...DIAGNOSIS, recentErrors: [] }));
+    expect(text).toContain('3 error(s), 2 distinct');
+    expect(text).not.toContain('undefined"');
+  });
+
   it('says the error log was not checked without a bridge, instead of reporting none', async () => {
     const { text, spy } = await diagnose({
       mode: 'socket',
