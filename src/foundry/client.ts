@@ -177,7 +177,9 @@ function restBodyMessage(error: unknown): string | undefined {
 
 /**
  * What a failed REST request says about the bridge:
- * - `unreachable`: no HTTP response (refused, reset, DNS, client timeout);
+ * - `unreachable`: no HTTP response (refused, reset, DNS, client timeout). A
+ *   timeout can also be a running bridge still waiting for Foundry, which
+ *   `checkUnansweredRest` tells apart as `no-foundry-answer`;
  * - `server-error`: an HTTP 5xx — the bridge answered but could not serve the
  *   request, typically because no GM browser client runs the module and its
  *   socket request timed out;
@@ -185,7 +187,7 @@ function restBodyMessage(error: unknown): string | undefined {
  *   was refused; others may work;
  * - `invalid-response`: a 2xx the MCP cannot read (an incompatible bridge).
  */
-function classifyRestFailure(error: unknown): Exclude<RestState, 'ok'> {
+function classifyRestFailure(error: unknown): Exclude<RestState, 'ok' | 'no-foundry-answer'> {
   const status = restStatusOf(error);
   if (status !== undefined) {
     return status >= 500 ? 'server-error' : 'rejected';
@@ -295,8 +297,18 @@ export interface FoundryClientConfig {
   writeEnabled?: boolean;
 }
 
-/** Outcome of the last REST request; see {@link classifyRestFailure}. */
-export type RestState = 'ok' | 'unreachable' | 'server-error' | 'rejected' | 'invalid-response';
+/**
+ * Outcome of the last REST request; see {@link classifyRestFailure}.
+ * `no-foundry-answer` is set only by `checkUnansweredRest`: the request timed
+ * out, yet the bridge itself answers.
+ */
+export type RestState =
+  | 'ok'
+  | 'unreachable'
+  | 'no-foundry-answer'
+  | 'server-error'
+  | 'rejected'
+  | 'invalid-response';
 
 /** Dual mode: bridge calls skipped until a cooldown ends. */
 export interface RestPause {
@@ -310,7 +322,17 @@ export interface RestPause {
 /** Both connections as `get_health_status` reports them. */
 export interface ConnectionReport {
   mode: TransportMode;
-  socket: { used: boolean; connected: boolean };
+  socket: {
+    used: boolean;
+    connected: boolean;
+    /**
+     * True while the socket is up but its session is not confirmed: after a
+     * reconnect, until the server names our user or a re-login succeeds (#347).
+     */
+    unauthenticated?: boolean;
+    /** Why the last automatic re-login failed; absent when none has. */
+    reloginError?: string;
+  };
   rest: {
     configured: boolean;
     /** Origin and path of the REST base URL; credentials in it are never shown. */
@@ -324,6 +346,8 @@ export interface ConnectionReport {
     state?: RestState;
     /** Why the last REST request failed; absent when it succeeded. */
     lastError?: string;
+    /** The last REST request failed because FOUNDRY_API_KEY was refused (HTTP 401/403). */
+    keyRejected?: true;
     /** Dual mode: pauses still running; absent when none. */
     paused?: RestPause[];
   };
@@ -337,6 +361,78 @@ export interface ConnectionReport {
  * the pause every call would wait that long before falling back.
  */
 const REST_RETRY_AFTER_MS = 30_000;
+
+/** How long `checkUnansweredRest` waits for the bridge's own status route. */
+const REST_STATUS_TIMEOUT_MS = 3_000;
+
+/** Error codes axios gives a request that got no answer in time. */
+const TIMEOUT_CODES: ReadonlySet<unknown> = new Set(['ECONNABORTED', 'ETIMEDOUT']);
+
+/**
+ * Delays between automatic re-logins after a reconnect came back without a
+ * session (#347): doubling from the first, capped at the second. A restarting
+ * server accepts connections before its world is up, so early attempts fail.
+ */
+const RELOGIN_BASE_DELAY_MS = 5_000;
+const RELOGIN_MAX_DELAY_MS = 300_000;
+
+/** The collections every read path assumes; the rest of the snapshot may vary by version. */
+function isWorldSnapshot(value: unknown): value is WorldData {
+  return (
+    isRecord(value) &&
+    Array.isArray(value.actors) &&
+    Array.isArray(value.scenes) &&
+    Array.isArray(value.items)
+  );
+}
+
+/**
+ * Requests a world snapshot. Foundry answers `world` through the
+ * acknowledgement callback only; it never emits a `world` event back.
+ *
+ * v14 can answer `{ retryAfter: <ms> }` instead of a snapshot while it is busy
+ * (reported live in PR #358), so that answer re-asks after the delay. An answer
+ * that is neither goes to `onInvalid` and must not replace a good cache.
+ *
+ * @returns cancels the request: no callback runs afterwards
+ */
+function requestWorldSnapshot(
+  socket: Socket,
+  onWorld: (worldData: WorldData) => void,
+  onInvalid: (error: Error) => void,
+): () => void {
+  let done = false;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  const ask = () => {
+    socket.emit('world', (answer: unknown) => {
+      if (done) {
+        return;
+      }
+      const retryAfter = isRecord(answer) ? answer.retryAfter : undefined;
+      if (typeof retryAfter === 'number' && retryAfter > 0) {
+        retry = setTimeout(ask, retryAfter);
+        return;
+      }
+      done = true;
+      if (!isWorldSnapshot(answer)) {
+        onInvalid(new Error('FoundryVTT answered the world request without world data'));
+        return;
+      }
+      const parsed = WorldDataSchema.safeParse(answer);
+      if (!parsed.success) {
+        logger.warn('WorldData failed schema validation — proceeding with raw data', {
+          issues: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
+        });
+      }
+      onWorld(answer);
+    });
+  };
+  ask();
+  return () => {
+    done = true;
+    clearTimeout(retry);
+  };
+}
 
 /** One FoundryVTT `modifyDocument` response, as far as the write path reads it. */
 const DocumentSocketResponseSchema = z.object({
@@ -402,6 +498,20 @@ export class FoundryClient {
   /** Set when the socket drops with a cache still loaded (#217). */
   private worldDataStale = false;
   /**
+   * Set when the socket drops, cleared once the server confirms the session or
+   * a re-login replaces it (#347). A reconnected socket can be anonymous.
+   */
+  private sessionUnconfirmed = false;
+  /** Waits for the `session` event of a reconnected socket. */
+  private sessionTimer: ReturnType<typeof setTimeout> | undefined;
+  private reloginTimer: ReturnType<typeof setTimeout> | undefined;
+  private reloginAttempts = 0;
+  private reloginError: string | undefined;
+  /** The login in flight, shared by every caller. */
+  private pendingLogin: Promise<void> | undefined;
+  /** Bumped by connect() and disconnect() so an older re-login cannot publish. */
+  private connectionGeneration = 0;
+  /**
    * Last observed outcome of a REST request: false once one failed to reach
    * the REST server at all (#217). Unused in Socket.IO mode.
    */
@@ -414,6 +524,9 @@ export class FoundryClient {
   /** Outcome of the last REST request in any mode; undefined before the first. */
   private restState: RestState | undefined;
   private restLastError: string | undefined;
+  /** The last REST failure was a timeout, so the bridge itself may still be up. */
+  private restTimedOut = false;
+  private restKeyRejected = false;
   /** Dual mode: skip every bridge call until this time (transport failure, probe 5xx). */
   private restRetryAfter = 0;
   private restPauseError: string | undefined;
@@ -537,6 +650,12 @@ export class FoundryClient {
       socket: { used: socketUsed, connected: socketUsed && this.isConnected() },
       rest: { configured: this.rest !== null },
     };
+    if (socketUsed && this.sessionUnconfirmed && this.socket?.connected) {
+      report.socket.unauthenticated = true;
+    }
+    if (socketUsed && this.reloginError !== undefined) {
+      report.socket.reloginError = this.reloginError;
+    }
     if (this.rest !== null && this.restBaseUrl !== undefined) {
       const url = new URL(this.restBaseUrl);
       report.rest.baseUrl = `${url.origin}${url.pathname === '/' ? '' : url.pathname}`;
@@ -547,12 +666,51 @@ export class FoundryClient {
       if (this.restLastError !== undefined && this.restState !== 'ok') {
         report.rest.lastError = this.restLastError;
       }
+      if (this.restKeyRejected && this.restState === 'rejected') {
+        report.rest.keyRejected = true;
+      }
       const paused = this.activeRestPauses();
       if (paused.length > 0) {
         report.rest.paused = paused;
       }
     }
     return report;
+  }
+
+  /**
+   * After a REST request that timed out, asks the bridge's own `/api/status`
+   * whether the bridge is up (#338). The bridge answers that route itself, but
+   * holds every other request until a GM browser client replies, so a timeout
+   * alone reads the same with the bridge down and with no GM logged in. When
+   * it answers, the state becomes `no-foundry-answer`; the original error and
+   * any pause stay. Does nothing after any other outcome.
+   *
+   * The check bypasses the recording REST client: it is not the request being
+   * explained, and one that finishes meanwhile must keep its own outcome.
+   */
+  async checkUnansweredRest(): Promise<void> {
+    if (this.restBaseUrl === undefined || !this.hasUnansweredRest()) {
+      return;
+    }
+    try {
+      await axios.get('/api/status', {
+        baseURL: this.restBaseUrl,
+        timeout: REST_STATUS_TIMEOUT_MS,
+        validateStatus: () => true,
+      });
+    } catch {
+      return;
+    }
+    if (this.hasUnansweredRest()) {
+      this.restLinkLive = true;
+      this.restState = 'no-foundry-answer';
+      this.restTimedOut = false;
+    }
+  }
+
+  /** True while the last recorded REST outcome is a timeout. */
+  private hasUnansweredRest(): boolean {
+    return this.restState === 'unreachable' && this.restTimedOut;
   }
 
   /** Pauses still running, whole bridge first. */
@@ -608,11 +766,31 @@ export class FoundryClient {
       return;
     }
 
+    this.cancelRecovery();
+    this.connectionGeneration++;
+    await this.loginOnce();
+
+    if (this.mode === 'dual') {
+      await this.probeRestAugment();
+    }
+  }
+
+  /**
+   * The full Socket.IO login: `/join`, then a new authenticated socket and the
+   * world snapshot. Used by `connect()` and by the re-login after a reconnect
+   * whose session is gone (#347).
+   *
+   * @param generation - the caller's {@link connectionGeneration}; a login that
+   *   a later connect() or disconnect() overtook throws instead of publishing
+   */
+  private async login(generation: number): Promise<void> {
     const user = this.config.userId || this.config.username;
     if (!user || !this.config.password) {
       throw new Error(
         'Socket.IO mode requires username/userId and password. ' +
-          'Set FOUNDRY_USERNAME + FOUNDRY_PASSWORD or FOUNDRY_USER_ID + FOUNDRY_PASSWORD.',
+          'Set FOUNDRY_USERNAME + FOUNDRY_PASSWORD or FOUNDRY_USER_ID + FOUNDRY_PASSWORD. ' +
+          'An empty FOUNDRY_PASSWORD counts as unset: give a FoundryVTT user without a ' +
+          'password one before using it here.',
       );
     }
 
@@ -622,19 +800,27 @@ export class FoundryClient {
       this.config.password,
       this.config.socketPath,
     );
+    this.assertCurrent(generation);
 
     // Connect authenticated socket and load world data
-    this.worldData = await this.connectAndLoadWorld(session);
+    const worldData = await this.connectAndLoadWorld(session);
+    this.assertCurrent(generation);
+    this.worldData = worldData;
     this.worldDataStale = false;
+    this.sessionUnconfirmed = false;
+    this.reloginAttempts = 0;
+    this.reloginError = undefined;
     this._isConnected = true;
     logger.info('Connected to FoundryVTT via Socket.IO', {
-      actors: this.worldData.actors.length,
-      scenes: this.worldData.scenes.length,
-      items: this.worldData.items.length,
+      actors: worldData.actors.length,
+      scenes: worldData.scenes.length,
+      items: worldData.items.length,
     });
+  }
 
-    if (this.mode === 'dual') {
-      await this.probeRestAugment();
+  private assertCurrent(generation: number): void {
+    if (generation !== this.connectionGeneration) {
+      throw new Error('Login superseded by a later connect() or disconnect()');
     }
   }
 
@@ -678,6 +864,10 @@ export class FoundryClient {
     const state = classifyRestFailure(error);
     this.restState = state;
     this.restLastError = restErrorSummary(error);
+    const status = restStatusOf(error);
+    this.restKeyRejected = status === 401 || status === 403;
+    this.restTimedOut =
+      state === 'unreachable' && TIMEOUT_CODES.has(describeRestFailure(error).code);
     return state;
   }
 
@@ -787,59 +977,64 @@ export class FoundryClient {
         sessionSocketOptions(session, this.config.socketPath),
       );
 
+      const socket = this.socket;
+      let cancelRequest: (() => void) | undefined;
+
       const cleanup = () => {
-        this.socket?.off('session', onSession);
-        this.socket?.off('connect_error', onConnectError);
+        clearTimeout(timeout);
+        cancelRequest?.();
+        socket.off('session', onSession);
+        socket.off('connect_error', onConnectError);
+      };
+      const fail = (error: Error) => {
+        cleanup();
+        // Also after a connect_error: left alone, socket.io-client would keep
+        // retrying a socket nobody listens to.
+        socket.disconnect();
+        reject(error);
       };
 
-      const timeout = setTimeout(() => {
-        cleanup();
-        this.socket?.disconnect();
-        reject(new Error('Timeout waiting for world data (15s)'));
-      }, 15000);
+      const timeout = setTimeout(
+        () => fail(new Error('Timeout waiting for world data (15s)')),
+        15000,
+      );
 
       const onSession = (data: { userId?: string } | null) => {
         if (!data?.userId) {
-          clearTimeout(timeout);
-          cleanup();
-          this.socket?.disconnect();
-          return reject(new Error('Authentication failed — session event returned no userId'));
+          return fail(new Error('Authentication failed — session event returned no userId'));
         }
 
-        this.socket?.emit('world', (worldData: WorldData) => {
-          clearTimeout(timeout);
-          cleanup();
-          const parsed = WorldDataSchema.safeParse(worldData);
-          if (!parsed.success) {
-            logger.warn('WorldData failed schema validation — proceeding with raw data', {
-              issues: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
-            });
-          }
-          // Keep the snapshot live from here on (#205). Attached only after a
-          // successful handshake so the reject paths have no listener to leak.
-          this.socket?.on('modifyDocument', this.onDocumentBroadcast);
-          // v14 delivers a write that had side effects on this event instead (#232).
-          this.socket?.on('modifyDocumentBatch', this.onDocumentBatchBroadcast);
-          // Presence (#218): `activeUsers` is not a document collection, so it
-          // only moves on this event.
-          this.socket?.on('userActivity', this.onUserActivity);
-          // Liveness (#217): a socket that drops on its own must stop reading
-          // as connected, and one that socket.io reconnects must read as
-          // connected again. Both are removed in `disconnect()`.
-          this.socket?.on('connect', this.onSocketConnect);
-          this.socket?.on('disconnect', this.onSocketDisconnect);
-          resolve(worldData);
-        });
+        cancelRequest?.();
+        cancelRequest = requestWorldSnapshot(
+          socket,
+          (worldData) => {
+            cleanup();
+            // Keep the snapshot live from here on (#205). Attached only after a
+            // successful handshake so the reject paths have no listener to leak.
+            socket.on('modifyDocument', this.onDocumentBroadcast);
+            // v14 delivers a write that had side effects on this event instead (#232).
+            socket.on('modifyDocumentBatch', this.onDocumentBatchBroadcast);
+            // Presence (#218): `activeUsers` is not a document collection, so it
+            // only moves on this event.
+            socket.on('userActivity', this.onUserActivity);
+            // Liveness (#217, #347): a socket that drops on its own must stop
+            // reading as connected, and one that socket.io reconnects reads as
+            // connected again only once the server confirms its session. All
+            // are removed in `detachSocket()`.
+            socket.on('connect', this.onSocketConnect);
+            socket.on('session', this.onSocketSession);
+            socket.on('disconnect', this.onSocketDisconnect);
+            resolve(worldData);
+          },
+          fail,
+        );
       };
 
-      const onConnectError = (err: Error) => {
-        clearTimeout(timeout);
-        cleanup();
-        reject(new Error(`Socket.IO connection failed: ${err.message}`));
-      };
+      const onConnectError = (err: Error) =>
+        fail(new Error(`Socket.IO connection failed: ${err.message}`));
 
-      this.socket.on('session', onSession);
-      this.socket.on('connect_error', onConnectError);
+      socket.on('session', onSession);
+      socket.on('connect_error', onConnectError);
     });
   }
 
@@ -937,30 +1132,126 @@ export class FoundryClient {
    * Bound field rather than a method so the same reference reaches `socket.off()`.
    */
   /**
-   * Reacts to socket.io bringing the link back up on its own (#217).
+   * Reacts to socket.io bringing the link back up on its own (#217, #347).
    *
    * `sessionSocketOptions` leaves socket.io-client's default
-   * `reconnection: true` in place, so after a transient drop the manager
-   * re-handshakes the SAME socket instance (the session cookie rides along in
-   * `extraHeaders`) and the persistent `modifyDocument`/`userActivity`
-   * listeners resume firing. Without this the connected flag would stay
-   * latched off for the rest of the process while writes and broadcasts were
-   * demonstrably working again.
-   *
-   * `worldDataStale` is deliberately *not* cleared: broadcasts emitted while
-   * the socket was down were never delivered and are not replayed, so the
-   * cache stays flagged until an explicit `refreshWorldData()`.
+   * `reconnection: true` in place, so after a drop the manager re-handshakes
+   * the SAME socket instance with the original session cookie. If the server
+   * kept running, that session is still logged in. If it restarted, the session
+   * is gone and the socket is anonymous: transport-connected, but answered and
+   * told nothing. So this does not report connected yet; it waits for the
+   * `session` event the server sends on every connection
+   * ({@link onSocketSession}), and logs in again if none arrives.
    *
    * Bound field rather than a method so the same reference reaches `socket.off()`.
    */
   private onSocketConnect = (): void => {
-    this._isConnected = true;
-    logger.info('FoundryVTT socket reconnected — cached world data is still stale until refreshed');
+    logger.info('FoundryVTT socket reconnected — checking that its session is still valid');
+    clearTimeout(this.sessionTimer);
+    this.sessionTimer = setTimeout(() => {
+      this.startRelogin('no session event after the reconnect');
+    }, this.config.timeout || 10000);
+    this.sessionTimer.unref?.();
   };
+
+  /**
+   * The server's answer to a reconnect: a session naming our user means the
+   * link is live again, anything else means the login is gone (#347).
+   *
+   * Broadcasts sent while the socket was down are not replayed, so a confirmed
+   * session also refreshes the snapshot. If that fails the link is still up and
+   * the cache keeps its stale flag.
+   */
+  private onSocketSession = (data: { userId?: string } | null): void => {
+    clearTimeout(this.sessionTimer);
+    if (!data?.userId) {
+      this._isConnected = false;
+      this.sessionUnconfirmed = true;
+      this.startRelogin('the server no longer knows this session');
+      return;
+    }
+    clearTimeout(this.reloginTimer);
+    this.sessionUnconfirmed = false;
+    this.reloginAttempts = 0;
+    this.reloginError = undefined;
+    this._isConnected = true;
+    if (this.worldDataStale) {
+      this.refreshWorldData().catch((error: unknown) => {
+        logger.warn('World data refresh after the reconnect failed — the cache stays stale', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    }
+  };
+
+  /** Background re-login; a failure schedules the next attempt. Never throws. */
+  private startRelogin(reason: string): void {
+    logger.warn('FoundryVTT session lost — logging in again', { reason });
+    this.loginOnce().catch((error: unknown) => {
+      logger.warn('Re-login to FoundryVTT failed', {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
+  }
+
+  /**
+   * One login attempt, shared while in flight. If it fails and leaves a client
+   * that was connected before without a live session, the next attempt is
+   * scheduled. That holds for an explicit connect() too, e.g. a connection test
+   * during an outage. A first connect() only reports its failure, and a
+   * rejected password (HTTP 401) is not retried, because a retry cannot fix it:
+   * `refresh_world_data` then tries again on request.
+   */
+  private loginOnce(): Promise<void> {
+    if (this.pendingLogin) {
+      return this.pendingLogin;
+    }
+    clearTimeout(this.sessionTimer);
+    clearTimeout(this.reloginTimer);
+    const generation = this.connectionGeneration;
+    const attempt = this.login(generation)
+      .catch((error: unknown) => {
+        const lost = this.worldData !== null && !this.isConnected();
+        if (generation === this.connectionGeneration && lost) {
+          this.sessionUnconfirmed = true;
+          this.reloginError = error instanceof Error ? error.message : String(error);
+          if (!this.reloginError.includes('(HTTP 401)')) {
+            const delay = Math.min(
+              RELOGIN_BASE_DELAY_MS * 2 ** this.reloginAttempts++,
+              RELOGIN_MAX_DELAY_MS,
+            );
+            this.reloginTimer = setTimeout(() => this.startRelogin('retry'), delay);
+            this.reloginTimer.unref?.();
+          }
+        }
+        throw error;
+      })
+      .finally(() => {
+        if (this.pendingLogin === attempt) {
+          this.pendingLogin = undefined;
+        }
+      });
+    this.pendingLogin = attempt;
+    return attempt;
+  }
+
+  /**
+   * Stops every pending session check and re-login. `sessionUnconfirmed` stays:
+   * only a confirmed session or an explicit disconnect() ends that state.
+   */
+  private cancelRecovery(): void {
+    clearTimeout(this.sessionTimer);
+    clearTimeout(this.reloginTimer);
+    this.pendingLogin = undefined;
+    this.reloginAttempts = 0;
+    this.reloginError = undefined;
+  }
 
   private onSocketDisconnect = (reason?: unknown): void => {
     this._isConnected = false;
+    this.sessionUnconfirmed = true;
     this.worldDataStale = this.worldData !== null;
+    clearTimeout(this.sessionTimer);
     logger.warn('FoundryVTT socket disconnected — cached world data is now stale', {
       reason: typeof reason === 'string' ? reason : undefined,
     });
@@ -982,12 +1273,16 @@ export class FoundryClient {
     this.socket.off('modifyDocumentBatch', this.onDocumentBatchBroadcast);
     this.socket.off('userActivity', this.onUserActivity);
     this.socket.off('connect', this.onSocketConnect);
+    this.socket.off('session', this.onSocketSession);
     this.socket.off('disconnect', this.onSocketDisconnect);
     this.socket.disconnect();
     this.socket = null;
   }
 
   async disconnect(): Promise<void> {
+    this.connectionGeneration++;
+    this.cancelRecovery();
+    this.sessionUnconfirmed = false;
     this.detachSocket();
     this.worldData = null;
     this.worldDataStale = false;
@@ -1009,8 +1304,8 @@ export class FoundryClient {
    * flag, so a link that dropped without an explicit `disconnect()` — server
    * restart, network loss — reads as disconnected immediately, even if the
    * `disconnect` event has not been delivered yet. It tracks the socket in both
-   * directions: an automatic reconnect (`onSocketConnect`) reads as connected
-   * again rather than staying latched off.
+   * directions: an automatic reconnect reads as connected again once the server
+   * confirms the session (`onSocketSession`) or a re-login replaces it (#347).
    *
    * REST API mode (`FOUNDRY_API_KEY`) has no socket to ask, so it answers from
    * the last REST request that actually happened: a request that failed to
@@ -1049,51 +1344,50 @@ export class FoundryClient {
   // ==========================================================================
 
   /**
-   * Re-emits 'world' on the existing socket to refresh the cached snapshot.
+   * Requests a new world snapshot on the existing socket.
    *
-   * Registers a one-shot 'world' listener and cleans it up on every exit
-   * path (success, error, timeout) via `socket.off()` so that repeated
-   * refreshes over a long-running session do not leak listener handles.
+   * After a drop whose session is not confirmed again, this logs in instead: an
+   * anonymous socket never answers `world` (#347).
    */
   async refreshWorldData(): Promise<void> {
-    if (!this.socket?.connected) {
+    if (this.sessionUnconfirmed) {
+      await this.loginOnce();
+      return;
+    }
+    const socket = this.socket;
+    if (!socket?.connected) {
       throw new Error('Not connected — cannot refresh world data');
     }
 
-    this.worldData = await new Promise<WorldData>((resolve, reject) => {
-      const cleanup = () => {
-        this.socket?.off('world', onWorld);
-      };
-
+    await new Promise<void>((resolve, reject) => {
       const timeoutId = setTimeout(() => {
-        cleanup();
+        cancel();
         reject(new Error('Refresh timeout'));
       }, this.config.timeout ?? 15000);
 
-      const onWorld = (data: WorldData) => {
-        cleanup();
-        clearTimeout(timeoutId);
-        try {
-          const parsed = WorldDataSchema.safeParse(data);
-          if (!parsed.success) {
-            logger.warn('WorldData refresh failed schema validation — proceeding with raw data', {
-              issues: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`),
-            });
+      const cancel = requestWorldSnapshot(
+        socket,
+        (worldData) => {
+          clearTimeout(timeoutId);
+          if (this.socket !== socket) {
+            reject(new Error('The connection was replaced during the refresh'));
+            return;
           }
-          resolve(data);
-        } catch (err) {
-          reject(err as Error);
-        }
-      };
-
-      this.socket?.once('world', onWorld);
-      this.socket?.emit('world');
-    });
-
-    this.worldDataStale = false;
-    logger.info('World data refreshed', {
-      actors: this.worldData.actors.length,
-      items: this.worldData.items.length,
+          // Published here rather than after an await, so a broadcast arriving
+          // next applies to this snapshot and not to the one it replaces.
+          this.worldData = worldData;
+          this.worldDataStale = false;
+          logger.info('World data refreshed', {
+            actors: worldData.actors.length,
+            items: worldData.items.length,
+          });
+          resolve();
+        },
+        (error) => {
+          clearTimeout(timeoutId);
+          reject(error);
+        },
+      );
     });
   }
 
@@ -1366,7 +1660,7 @@ export class FoundryClient {
         'Write operations are disabled. Set FOUNDRY_WRITE_ENABLED=true to allow game-state mutation.',
       );
     }
-    if (!this.socket?.connected) {
+    if (!this.socket?.connected || this.sessionUnconfirmed) {
       throw new Error(
         'Write operations require an active Socket.IO connection to FoundryVTT (username/password mode).',
       );
@@ -1377,8 +1671,15 @@ export class FoundryClient {
    * Emits a Socket.IO event with an acknowledgement callback, resolving the
    * server's response and rejecting on timeout. Mirrors the ack pattern used by
    * the `world` event in {@link connectAndLoadWorld}/{@link refreshWorldData}.
+   *
+   * @param onAck - runs inside the acknowledgement callback, before any later
+   *   packet is handled, and also for an answer that arrives after the timeout
    */
-  private emitWithAck<T>(event: string, payload: unknown): Promise<T> {
+  private emitWithAck<T>(
+    event: string,
+    payload: unknown,
+    onAck?: (response: T) => void,
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const socket = this.socket;
       if (!socket?.connected) {
@@ -1392,6 +1693,10 @@ export class FoundryClient {
       );
       socket.emit(event, payload, (response: T) => {
         clearTimeout(timeout);
+        // An answer to a replaced socket is older than the new snapshot.
+        if (this.socket === socket) {
+          onAck?.(response);
+        }
         resolve(response);
       });
     });
@@ -1426,8 +1731,12 @@ export class FoundryClient {
       action,
       operation: { broadcast: true, pack: null, modifiedTime: Date.now(), ...operation },
     };
+    // Applied in the callback, not after the await: a newer broadcast in the
+    // same read would otherwise be applied first and then overwritten.
     const ack = ModifyDocumentAckSchema.safeParse(
-      await this.emitWithAck<unknown>('modifyDocument', request),
+      await this.emitWithAck<unknown>('modifyDocument', request, (rawAck) =>
+        this.applyOwnWriteToCache(request, rawAck),
+      ),
     );
     if (!ack.success) {
       throw new Error(`Unrecognized modifyDocument acknowledgement for ${action} ${type}`);
@@ -1442,6 +1751,40 @@ export class FoundryClient {
     }
     const primary = responses.find((response) => !response.sideEffect);
     return primary?.result ?? [];
+  }
+
+  /**
+   * Applies a write's acknowledgement to `worldData` (#323). Foundry excludes
+   * the requesting socket from the broadcast, so the ack is the only copy of
+   * our own change, side effects included. Runs before the error check: one
+   * rejected entry does not undo the entries that succeeded.
+   *
+   * An entry that leaves out its type, action or parent takes them from the
+   * request, unless it is a side effect, which concerns some other document.
+   */
+  private applyOwnWriteToCache(
+    request: { type: string; action: string; operation: Record<string, unknown> },
+    rawAck: unknown,
+  ): void {
+    const entries = isRecord(rawAck) && Array.isArray(rawAck.results) ? rawAck.results : [rawAck];
+    for (const entry of entries) {
+      if (!isRecord(entry)) {
+        continue;
+      }
+      const broadcast = parseDocumentBroadcast(
+        entry.sideEffect === true
+          ? entry
+          : {
+              ...entry,
+              type: request.type,
+              action: request.action,
+              operation: request.operation,
+            },
+      );
+      if (broadcast) {
+        this.applyBroadcastToCache(broadcast);
+      }
+    }
   }
 
   // ==========================================================================
@@ -1487,13 +1830,15 @@ export class FoundryClient {
    * @param actorId - 16-char alphanumeric actor document id
    * @param itemId - 16-char alphanumeric item document id
    * @param patch - shallow/nested JSON merge patch applied to `item.system`
-   * @returns the updated item document
+   * @returns the item's id, with its name and type when the snapshot holds the
+   *   item: Foundry answers an update with the changed fields only. `changed` is
+   *   false when it listed no document: nothing differed, or a hook refused it.
    */
   async updateActorItem(
     actorId: string,
     itemId: string,
     patch: Record<string, unknown>,
-  ): Promise<FoundryItem> {
+  ): Promise<{ changed: boolean; name?: string; type?: string }> {
     this.assertWriteable();
     if (!FOUNDRY_ID_PATTERN.test(actorId)) {
       throw new Error(`Invalid actorId format: ${actorId}`);
@@ -1507,7 +1852,11 @@ export class FoundryClient {
       diff: true,
       recursive: true,
     });
-    return result[0] as FoundryItem;
+    const item = this.worldData?.actors
+      .find((actor) => actor._id === actorId)
+      ?.items?.find((owned) => owned._id === itemId);
+    const changed = result.length > 0;
+    return item ? { changed, name: item.name, type: item.type } : { changed };
   }
 
   /**
@@ -2140,7 +2489,7 @@ export class FoundryClient {
 
   private async executeWithRetry<T>(operation: () => Promise<T>): Promise<T> {
     let lastError: Error | undefined;
-    const maxAttempts = (this.config.retryAttempts || 3) + 1;
+    const maxAttempts = (this.config.retryAttempts ?? 3) + 1;
     const baseDelay = this.config.retryDelay || 1000;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
@@ -2260,12 +2609,29 @@ export function worldInfoToFoundry(worldData: WorldData): FoundryWorld {
     title: (w.title as string) || 'Unknown World',
     description: (w.description as string) || '',
     system: (s.id as string) || 'unknown',
-    coreVersion: (r.version as string) || (r.generation as string) || 'unknown',
+    coreVersion: coreVersionOf(w, r),
     systemVersion: (s.version as string) || 'unknown',
     playtime: 0,
     created: new Date().toISOString(),
     modified: new Date().toISOString(),
   };
+}
+
+/**
+ * The Foundry build, e.g. "14.369". The world document carries it; the v14
+ * `release` object has only `generation` and `build` (#339).
+ */
+function coreVersionOf(world: Record<string, unknown>, release: Record<string, unknown>): string {
+  for (const version of [world.coreVersion, release.version]) {
+    if (typeof version === 'string' && version !== '') {
+      return version;
+    }
+  }
+  const { generation, build } = release;
+  if (typeof generation !== 'number') {
+    return 'unknown';
+  }
+  return typeof build === 'number' ? `${generation}.${build}` : String(generation);
 }
 
 export function worldActorToFoundry(a: WorldActor): FoundryActor {
@@ -2282,7 +2648,11 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
     mappedAbilities = {};
     for (const [key, val] of Object.entries(abilitiesRaw)) {
       if (isRecord(val)) {
-        const value = typeof val.value === 'number' ? val.value : 10;
+        // A missing score stays missing: 10 would read as real data (#311).
+        if (typeof val.value !== 'number') {
+          continue;
+        }
+        const { value } = val;
         const entry: { value: number; mod: number; save?: number } = {
           value,
           // dnd5e source data has no `mod`; it is exact from the score (#308).
@@ -2339,12 +2709,35 @@ export function worldActorToFoundry(a: WorldActor): FoundryActor {
     actor.level = details.level;
   } else if (a.type === 'character') {
     // dnd5e source data has no `details.level`; it is the class-item sum (#308).
+    // dnd5e prepares 0 for a character with no class items; `[]` is that case
+    // only when dnd5e wrote the document, as other systems have no class items (#339).
+    const classless =
+      a._stats?.systemId === 'dnd5e' && a.items?.every((item) => item.type !== 'class');
+    if (classless) {
+      actor.level = 0;
+    }
     const level = characterClassLevel(a.items);
     if (level !== undefined) {
       actor.level = level;
       const attributes = isRecord(sys.attributes) ? sys.attributes : {};
       const prof = typeof attributes.prof === 'number' ? attributes.prof : proficiencyBonus(level);
       actor.attributes = { prof };
+    }
+  }
+
+  const abilities = Object.values(mappedAbilities ?? {});
+  if (abilities.length > 0 && abilities.every((ability) => ability.save === undefined)) {
+    derivedUnavailable.push('saves');
+  }
+
+  if (a.type === 'npc' && typeof details.cr === 'number') {
+    actor.cr = details.cr;
+    const stored = extractNested(sys, 'attributes', 'prof');
+    if (typeof stored === 'number') {
+      actor.attributes = { prof: stored };
+    } else if (!a.items?.some((item) => item.type === 'class')) {
+      // Exact from CR alone; an NPC that also has class levels is left out.
+      actor.attributes = { prof: proficiencyBonus(Math.max(details.cr, 1)) };
     }
   }
 
@@ -2516,6 +2909,9 @@ export function overlayDerivedValues(base: FoundryActor, prepared: FoundryActor)
       abilities[key] = typeof save === 'number' ? { ...ability, save } : ability;
     }
     actor.abilities = abilities;
+    if (Object.values(abilities).some((ability) => ability.save !== undefined)) {
+      unavailable = unavailable.filter((field) => field !== 'saves');
+    }
   }
 
   if (unavailable.length > 0) {

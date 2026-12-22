@@ -202,7 +202,7 @@ needs GM/owner permission. Set `FOUNDRY_WRITE_ENABLED=true` to enable them.
 - `search_logs` — search logs by pattern, listing the matching entries
 - `get_system_health` — server health status with versions, user/module counts, memory
   and log error counts (no CPU or disk metrics)
-- `diagnose_errors` — **stub**: returns a fixed "no errors detected" summary
+- `diagnose_errors` — connection problems with suggestions, plus Foundry errors from the last hour when the REST bridge is configured
 - `get_health_status` — comprehensive health diagnostics; flags the world snapshot when
   the cache has stopped following live changes
 

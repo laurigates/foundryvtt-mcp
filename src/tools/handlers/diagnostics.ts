@@ -6,17 +6,44 @@
 
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { DiagnosticsClient } from '../../diagnostics/client.js';
-import type { LogEntry } from '../../diagnostics/types.js';
+import type { LogEntry, LogSearchParams } from '../../diagnostics/types.js';
 import { LogEntrySchema } from '../../diagnostics/types.js';
 import type { ConnectionReport, FoundryClient } from '../../foundry/client.js';
-import type { DiagnosticSystem } from '../../utils/diagnostics.js';
+import {
+  type DiagnosticFinding,
+  type DiagnosticSystem,
+  formatRestPause,
+} from '../../utils/diagnostics.js';
 import { withToolError } from './utils.js';
 
 /** Valid log levels recognized by the tool schema */
 const VALID_LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error', 'log', 'notification']);
 
-/** Hard upper bound on entries returned, regardless of caller-supplied limit */
+/** Hard upper bound on entries returned; also the most the bridge buffers and returns */
 const MAX_LOG_LIMIT = 1000;
+
+/** Levels the bridge records and accepts as a filter; it rejects any other with HTTP 400 */
+const BRIDGE_LOG_LEVELS: readonly LogEntry['level'][] = ['log', 'info', 'warn', 'error'];
+
+/**
+ * What to ask the bridge for. Without parameters it returns its newest 50
+ * entries of any level, so filtering only afterwards misses older matches. It
+ * filters by one level; for anything else, fetch the whole buffer.
+ */
+function recentLogsRequest(
+  limit: number,
+  levels: Set<string> | null,
+  sinceMs: number | null,
+): LogSearchParams {
+  const level =
+    levels?.size === 1 ? BRIDGE_LOG_LEVELS.find((candidate) => levels.has(candidate)) : undefined;
+  return {
+    lines: levels === null || level ? limit : MAX_LOG_LIMIT,
+    ...(level && { level }),
+    // The bridge excludes entries at exactly `since`; this tool includes them.
+    ...(sinceMs !== null && { since: new Date(sinceMs - 1).toISOString() }),
+  };
+}
 
 /** Default number of search hits rendered when the caller supplies no limit */
 const DEFAULT_SEARCH_LIMIT = 50;
@@ -33,8 +60,9 @@ const STALE_WORLD_DATA_NOTICE =
 /**
  * Handles recent log retrieval requests
  *
- * Filtering is applied after fetching all logs from the underlying source:
- * - `limit`: clamps result count (default 20, hard cap 1000)
+ * The bridge filters where it can ({@link recentLogsRequest}); every filter is
+ * applied again here:
+ * - `limit`: keeps the newest entries (default 20, hard cap 1000)
  * - `level`: case-insensitive match against log entry level; unrecognized values are silently ignored
  * - `since`: ISO 8601 timestamp; entries older than this are excluded; unparseable values are silently ignored
  */
@@ -49,7 +77,7 @@ export async function handleGetRecentLogs(
   const { limit = 20, level, since } = args;
 
   // Clamp limit to [1, MAX_LOG_LIMIT]
-  const effectiveLimit = Math.min(Math.max(1, limit ?? 20), MAX_LOG_LIMIT);
+  const effectiveLimit = Math.min(Math.max(1, Math.floor(limit ?? 20)), MAX_LOG_LIMIT);
 
   // Normalize level filter: resolve to a Set of valid lowercase level strings, or null if none recognized
   let levelFilter: Set<string> | null = null;
@@ -73,7 +101,9 @@ export async function handleGetRecentLogs(
   }
 
   return withToolError('get recent logs', async () => {
-    const response = await diagnosticsClient.getRecentLogs();
+    const response = await diagnosticsClient.getRecentLogs(
+      recentLogsRequest(effectiveLimit, levelFilter, sinceMs),
+    );
     let entries = response.logs;
 
     // Apply level filter
@@ -90,8 +120,8 @@ export async function handleGetRecentLogs(
       });
     }
 
-    // Apply limit
-    entries = entries.slice(0, effectiveLimit);
+    // Apply limit; entries arrive oldest first
+    entries = entries.slice(-effectiveLimit);
 
     const logEntries = entries
       .map((entry) => `[${entry.timestamp}] **${entry.level.toUpperCase()}** ${entry.message}`)
@@ -275,63 +305,109 @@ ${performanceLines.join('\n')}
 - **Buffer:** ${logs.bufferSize} entries
 - **Recent Errors:** ${logs.recentErrors}
 - **Recent Warnings:** ${logs.recentWarnings}
-- **Error Rate:** ${logs.errorRate}%`,
+- **Error Rate:** ${(logs.errorRate * 100).toFixed(1)}%`,
         },
       ],
     };
   });
 }
 
+type ErrorDiagnosis = Awaited<ReturnType<DiagnosticsClient['diagnoseErrors']>>;
+
+/** How far back `diagnose_errors` looks in the bridge's log buffer. */
+const DIAGNOSIS_TIMEFRAME_SECONDS = 3600;
+
+function formatFinding(finding: DiagnosticFinding): string {
+  const lines = [
+    `${finding.severity === 'error' ? '❌' : '⚠️'} **${finding.area}:** ${finding.problem}`,
+    ...finding.suggestions.map((suggestion) => `  - ${suggestion}`),
+  ];
+  if (finding.documentationUrl) {
+    lines.push(`  - Guide: ${finding.documentationUrl}`);
+  }
+  return lines.join('\n');
+}
+
 /**
- * Handles error diagnosis requests
+ * The bridge's error analysis. `category` narrows what is listed, not the
+ * totals; the bridge returns at most its last 10 entries.
+ */
+function formatErrorAnalysis(diagnosis: ErrorDiagnosis, category: string | undefined): string {
+  const wanted = category?.toLowerCase();
+  const matches = (text: string) => wanted === undefined || text.toLowerCase().includes(wanted);
+  const { totalErrors, uniqueErrors, categories } = diagnosis.summary;
+
+  const counts = Object.entries(categories)
+    .filter(([name]) => matches(name))
+    .map(([name, count]) => `- ${name}: ${count}`);
+  const entries = diagnosis.recentErrors
+    .filter((entry) => matches(entry.message))
+    .map((entry) => `- [${entry.timestamp}] ${entry.message}`);
+  const suggestions = diagnosis.suggestions
+    .filter((entry) => matches(entry.category))
+    .map((entry) => `- ${entry.suggestion} (${entry.category}, ${entry.priority} priority)`);
+
+  const sections = [`${totalErrors} error(s), ${uniqueErrors} distinct`];
+  if (counts.length > 0) {
+    sections.push(`**By category:**\n${counts.join('\n')}`);
+  }
+  if (entries.length > 0) {
+    sections.push(`**Latest:**\n${entries.join('\n')}`);
+  } else if (totalErrors > 0 && category !== undefined) {
+    sections.push(`None of the latest entries match "${category}".`);
+  }
+  if (suggestions.length > 0) {
+    sections.push(`**Suggestions:**\n${suggestions.join('\n')}`);
+  }
+  return sections.join('\n\n');
+}
+
+/**
+ * Handles error diagnosis requests: problems with the MCP's own connections,
+ * then the errors Foundry logged in the last hour. A part that could not be
+ * checked says so, because "no errors found" would read as a clean result.
  */
 export async function handleDiagnoseErrors(
   args: {
     category?: string;
   },
-  _diagnosticSystem: DiagnosticSystem,
+  diagnosticSystem: DiagnosticSystem,
+  foundryClient: FoundryClient,
+  diagnosticsClient: DiagnosticsClient,
 ) {
-  const { category } = args;
+  const category = args.category?.trim() || undefined;
 
   return withToolError('diagnose errors', async () => {
-    // Mock diagnosis since the method doesn't exist yet
-    const diagnosis = {
-      errors: [],
-      recommendations: ['No specific errors detected', 'System appears to be functioning normally'],
-      systemStatus: 'Operational',
-    };
+    let foundryErrors: string;
+    let bridgeError: string | undefined;
+    if (foundryClient.getConnectionReport().rest.configured) {
+      try {
+        const diagnosis = await diagnosticsClient.diagnoseErrors(DIAGNOSIS_TIMEFRAME_SECONDS);
+        foundryErrors = formatErrorAnalysis(diagnosis, category);
+      } catch (error) {
+        bridgeError = error instanceof Error ? error.message : 'The REST bridge did not answer';
+        foundryErrors = `Not checked. ${bridgeError}`;
+      }
+    } else {
+      foundryErrors =
+        "Not checked. Reading Foundry's error log needs the REST bridge (FOUNDRY_API_KEY and FOUNDRY_REST_URL).";
+    }
 
-    const errorsByCategory = diagnosis.errors.reduce(
-      (acc: Record<string, unknown[]>, error: { category: string }) => {
-        if (!acc[error.category]) {
-          acc[error.category] = [];
-        }
-        acc[error.category]?.push(error);
-        return acc;
-      },
-      {},
-    );
-
-    const errorSummary =
-      Object.entries(errorsByCategory)
-        .map(([cat, errors]: [string, unknown[]]) => `**${cat}:** ${errors.length} error(s)`)
-        .join('\n') || 'No errors found';
+    // After the request above, so the bridge finding reflects it.
+    const findings = await diagnosticSystem.diagnoseConnections(bridgeError);
 
     return {
       content: [
         {
           type: 'text',
           text: `🔧 **Error Diagnosis**
-**Category Filter:** ${category || 'All categories'}
-**Total Errors:** ${diagnosis.errors.length}
+**Category Filter:** ${category ?? 'All categories'}
 
-**Error Summary:**
-${errorSummary}
+**Connections:**
+${findings.map(formatFinding).join('\n') || '✅ No problems found'}
 
-**Recommendations:**
-${diagnosis.recommendations.map((rec: string) => `- ${rec}`).join('\n')}
-
-**System Status:** ${diagnosis.systemStatus}`,
+**Foundry errors in the last hour:**
+${foundryErrors}`,
         },
       ],
     };
@@ -372,6 +448,11 @@ function formatRestState(rest: ConnectionReport['rest']): string {
       return `✅ Reachable${where}`;
     case 'unreachable':
       return `❌ Unreachable: ${error}`;
+    case 'no-foundry-answer':
+      return (
+        `⚠️ Reachable, but Foundry did not answer through it${where}: ${error}. ` +
+        'Check that a Gamemaster is logged in through a browser with the module enabled'
+      );
     case 'server-error':
       return `⚠️ Reachable, answering with errors${where}: ${error}`;
     case 'rejected':
@@ -392,20 +473,19 @@ function formatConnectionReport(report: ConnectionReport): string {
     ? 'not used'
     : report.socket.connected
       ? '✅ Connected'
-      : '❌ Disconnected';
+      : report.socket.unauthenticated
+        ? '⚠️ Reconnected, not authenticated: logging in again'
+        : '❌ Disconnected';
+  const relogin = report.socket.reloginError;
 
   const lines = [
     `**Transport:** ${TRANSPORT_LABELS[report.mode]}`,
-    `**Socket.IO:** ${socket}`,
+    `**Socket.IO:** ${socket}${relogin === undefined ? '' : ` (last re-login failed: ${relogin})`}`,
     `**REST bridge:** ${report.rest.configured ? formatRestState(report.rest) : 'not configured'}`,
   ];
   const paused = report.rest.paused ?? [];
   if (paused.length > 0) {
-    const entries = paused.map(
-      (pause) =>
-        `${pause.scope === 'bridge' ? 'all bridge calls' : pause.scope} for ${pause.retryInSeconds} s (${pause.error})`,
-    );
-    lines.push(`**REST bridge paused:** ${entries.join('; ')}`);
+    lines.push(`**REST bridge paused:** ${paused.map(formatRestPause).join('; ')}`);
   }
   return lines.join('\n');
 }
@@ -420,6 +500,9 @@ export async function handleGetHealthStatus(
       foundryClient.getWorldInfo().catch(() => null),
       diagnosticsClient.getSystemHealth().catch(() => null),
     ]);
+
+    // Tells a bridge that is down from one still waiting for a GM browser.
+    await foundryClient.checkUnansweredRest();
 
     const worldLines = worldInfo
       ? [
