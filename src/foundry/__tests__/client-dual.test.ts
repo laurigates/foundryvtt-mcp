@@ -398,6 +398,7 @@ describe('FoundryClient dual transport', () => {
       expect(report.rest.reachable).toBe(true);
       expect(report.rest.state).toBe('rejected');
       expect(report.rest.lastError).toMatch(/FOUNDRY_API_KEY was rejected.*HTTP 401/);
+      expect(report.rest.keyRejected).toBe(true);
       expect(report.rest.paused).toBeUndefined();
     });
   });

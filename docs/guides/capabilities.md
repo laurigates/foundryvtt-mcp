@@ -41,7 +41,7 @@ Fallbacks after a failed bridge call are not shown.
 | `generate_npc` | local | local | local |
 | `generate_loot` | local | local | local |
 | `lookup_rule` | local | local | local |
-| `diagnose_errors` | local | local | local |
+| `diagnose_errors` | socket (no logs) | socket + rest (logs) | rest |
 | `get_health_status` | socket (no system-health) | socket + rest (system-health) | rest |
 | `get_combat_state` | socket | socket | hidden |
 | `get_chat_messages` | socket | socket | hidden |
@@ -93,7 +93,7 @@ Fallbacks after a failed bridge call are not shown.
 | `get_recent_logs` | Read and filter recent Foundry logs. | Needs the REST bridge. |
 | `search_logs` | Search logs and show matching entries. | Needs the REST bridge. |
 | `get_system_health` | Fetch backend health/version/module and memory information. | Needs the REST bridge; not full CPU/disk monitoring. |
-| `diagnose_errors` | Format a diagnosis summary. | **Stub**: fixed response, not an actual investigation. |
+| `diagnose_errors` | List problems with the Socket.IO connection, the world snapshot and the bridge, with suggestions, then the errors Foundry logged in the last hour. | The Foundry error part needs the REST bridge and says "Not checked" without it. |
 | `get_health_status` | Summarize the transport mode, the Socket.IO state, the bridge state (reachable, unreachable, up without an answer from Foundry, answering with errors, rejected or unusable response, with the last error and running pauses), the world, and the bridge's system health. | System health needs the bridge; can warn about a stale world snapshot. |
 
 ## Mutating tools (11)

@@ -83,7 +83,7 @@ const TOOL_MATRIX: Readonly<Record<string, Row>> = {
   generate_npc: LOCAL,
   generate_loot: LOCAL,
   lookup_rule: LOCAL,
-  diagnose_errors: LOCAL,
+  diagnose_errors: { socket: 'socket (no logs)', rest: 'rest', dual: 'socket + rest (logs)' },
   get_health_status: {
     socket: 'socket (no system-health)',
     rest: 'rest',
