@@ -91,10 +91,11 @@ describe('scripts/setup-wizard.ts transport modes', () => {
   it('writes Socket.IO mode for credentials only, dropping leftover bridge settings', async () => {
     writeFileSync(
       join(dir, '.env.example'),
-      'FOUNDRY_PASSWORD=old\nFOUNDRY_API_KEY=old\nFOUNDRY_REST_URL=http://old:3030\n',
+      'FOUNDRY_USER_ID=old\nFOUNDRY_PASSWORD=old\nFOUNDRY_API_KEY=old\nFOUNDRY_REST_URL=http://old:3030\n',
     );
     const env = await setUp(['1', 'gm']);
 
+    expect(env).not.toHaveProperty('FOUNDRY_USER_ID');
     expect(env).not.toHaveProperty('FOUNDRY_API_KEY');
     expect(env).not.toHaveProperty('FOUNDRY_REST_URL');
     expect(env.FOUNDRY_PASSWORD).toBe(PASSWORD);
@@ -150,6 +151,34 @@ describe('scripts/setup-wizard.ts transport modes', () => {
       const output = await validate();
       expect(output).toContain('test-connection.ts exited with code 1');
       expect(output).not.toContain('All systems operational');
+    });
+
+    it.each([
+      [0, undefined, true],
+      [1, 1, false],
+    ])('ends the setup by the outcome: test exit %i', async (code, exitCode, success) => {
+      const previous = process.exitCode;
+      process.exitCode = undefined;
+      exitWith(code);
+      const wizard = new SetupWizard();
+      for (const step of [
+        'detectFoundryVTT',
+        'chooseAuthMethod',
+        'configureAuthentication',
+        'testAuthentication',
+        'generateEnvFile',
+      ]) {
+        Reflect.set(wizard, step, async () => {});
+      }
+      Reflect.set(wizard, 'testConnectivity', async () => true);
+      try {
+        await wizard.run();
+        expect(process.exitCode).toBe(exitCode);
+      } finally {
+        process.exitCode = previous;
+      }
+      const output = vi.mocked(console.log).mock.calls.flat().join('\n');
+      expect(output.includes('Setup completed successfully')).toBe(success);
     });
   });
 });

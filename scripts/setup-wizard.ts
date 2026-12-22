@@ -11,7 +11,7 @@ import { spawn } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import axios from 'axios';
 // Not ../src/foundry/client.js: importing that resolves the whole config and
 // exits while FOUNDRY_URL is still unset, the state this wizard exists to fix.
@@ -69,7 +69,12 @@ class SetupWizard {
       await this.generateEnvFile();
 
       // Step 7: Run final validation
-      await this.runFinalValidation();
+      const validated = await this.runFinalValidation();
+      if (!validated) {
+        process.exitCode = 1;
+        console.log('\n📚 For help, see: SETUP_GUIDE.md');
+        return;
+      }
 
       console.log('\n🎉 Setup completed successfully!');
       console.log('\n📚 Next steps:');
@@ -434,6 +439,8 @@ class SetupWizard {
       FOUNDRY_PASSWORD: password,
       FOUNDRY_API_KEY: apiKey,
       FOUNDRY_REST_URL: restUrl,
+      // Would win over the username just entered.
+      FOUNDRY_USER_ID: undefined,
     };
     for (const [key, value] of Object.entries(variables)) {
       envContent = value
@@ -455,7 +462,7 @@ class SetupWizard {
    * reads the `.env` just written. dotenv never overrides a variable that is
    * already set, so inherited FOUNDRY_* values would be tested instead.
    */
-  private async runFinalValidation(): Promise<void> {
+  private async runFinalValidation(): Promise<boolean> {
     console.log('🎯 Step 7: Final Validation\n');
 
     const inherited = Object.keys(process.env).filter((key) => key.startsWith('FOUNDRY_'));
@@ -475,6 +482,7 @@ class SetupWizard {
     try {
       await this.runScript('test-connection.ts', env);
       console.log('✅ All systems operational!\n');
+      return true;
     } catch (error) {
       console.log(
         `⚠️ Validation test encountered issues: ${error instanceof Error ? error.message : error}`,
@@ -482,6 +490,7 @@ class SetupWizard {
       console.log(
         'The configuration has been saved, but you may need to troubleshoot connectivity.\n',
       );
+      return false;
     }
   }
 
@@ -580,7 +589,7 @@ class SetupWizard {
 }
 
 // Run the wizard if called directly
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const wizard = new SetupWizard();
   wizard.run().catch(console.error);
 }

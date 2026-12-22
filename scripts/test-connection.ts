@@ -7,6 +7,7 @@
 
 // Must precede every other import: see src/load-env.ts (#206).
 import '../src/load-env.js';
+import { pathToFileURL } from 'node:url';
 import axios from 'axios';
 import { config } from '../src/config/index.js';
 import { type ConnectionReport, FoundryClient } from '../src/foundry/client.js';
@@ -243,7 +244,7 @@ async function testConnection() {
 }
 
 // Helper to check if script is run directly
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   testConnection().catch(console.error);
 }
 
