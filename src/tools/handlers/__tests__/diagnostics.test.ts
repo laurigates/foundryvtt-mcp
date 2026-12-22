@@ -5,7 +5,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { DiagnosticsClient } from '../../../diagnostics/client.js';
-import type { LogEntry, SystemHealth } from '../../../diagnostics/types.js';
+import type { LogEntry, LogSearchParams, SystemHealth } from '../../../diagnostics/types.js';
 import { SystemHealthSchema } from '../../../diagnostics/types.js';
 import type { ConnectionReport, FoundryClient } from '../../../foundry/client.js';
 import {
@@ -198,6 +198,62 @@ describe('handleGetRecentLogs', () => {
       for (const line of lines) {
         expect(line).toMatch(/\*\*ERROR\*\*/);
       }
+    });
+  });
+
+  describe('request to the bridge (foundryvtt-local-rest-api#44)', () => {
+    /** Filters like `DiagnosticsAPI.getRecentLogs`: filter first, then the newest `lines`. */
+    function bridgeClient(buffer: LogEntry[]) {
+      const getRecentLogs = vi.fn(async (params: LogSearchParams = {}) => {
+        const { lines = 50, level, since } = params;
+        const logs = buffer
+          .filter((entry) => !level || entry.level === level)
+          .filter((entry) => !since || Date.parse(entry.timestamp) > Date.parse(since))
+          .slice(-lines);
+        return { logs, total: logs.length };
+      });
+      return { client: { getRecentLogs } as unknown as DiagnosticsClient, getRecentLogs };
+    }
+    const at = (secondsAgo: number) => new Date(now - secondsAgo * 1000).toISOString();
+    const buffer = [
+      makeEntry('error', at(400), 'old error'),
+      makeEntry('warn', at(399), 'old warning'),
+      ...Array.from({ length: 100 }, (_, i) => makeEntry('info', at(300 - i), `info ${i}`)),
+    ];
+
+    it('finds an error that is older than the 50 newest entries', async () => {
+      const { client, getRecentLogs } = bridgeClient(buffer);
+      const lines = extractLines(await handleGetRecentLogs({ level: 'error' }, client));
+      expect(lines).toHaveLength(1);
+      expect(lines[0]).toContain('old error');
+      expect(getRecentLogs).toHaveBeenCalledWith({ lines: 20, level: 'error' });
+    });
+
+    it('searches the whole buffer for several levels, which the bridge cannot filter', async () => {
+      const { client, getRecentLogs } = bridgeClient(buffer);
+      const lines = extractLines(await handleGetRecentLogs({ level: ['error', 'warn'] }, client));
+      expect(lines).toHaveLength(2);
+      expect(getRecentLogs).toHaveBeenCalledWith({ lines: 1000 });
+    });
+
+    it('does not send a level the bridge rejects', async () => {
+      const { client, getRecentLogs } = bridgeClient(buffer);
+      await handleGetRecentLogs({ level: 'debug' }, client);
+      expect(getRecentLogs).toHaveBeenCalledWith({ lines: 1000 });
+    });
+
+    it('returns the newest entries, not the oldest', async () => {
+      const lines = extractLines(await handleGetRecentLogs({ limit: 2 }, mockClient(SAMPLE_LOGS)));
+      expect(lines[0]).toContain('info msg 3');
+      expect(lines[1]).toContain('warn msg 3');
+    });
+
+    it('includes an entry at exactly `since`, which the bridge excludes', async () => {
+      const { client } = bridgeClient(SAMPLE_LOGS);
+      const lines = extractLines(
+        await handleGetRecentLogs({ since: new Date(now - 1000).toISOString() }, client),
+      );
+      expect(lines).toHaveLength(2);
     });
   });
 
