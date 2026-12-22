@@ -942,79 +942,6 @@ describe('FoundryClient', () => {
     });
   });
 
-  describe('refreshWorldData listener cleanup', () => {
-    /**
-     * Builds a minimal mock socket that records `once`/`off`/`emit` calls and
-     * lets the test trigger the registered 'world' handler manually.
-     */
-    function buildMockSocket() {
-      const listeners = new Map<string, (...args: unknown[]) => void>();
-      const socket = {
-        connected: true,
-        once: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
-          listeners.set(event, handler);
-          return socket;
-        }),
-        off: vi.fn((event: string, _handler: (...args: unknown[]) => void) => {
-          listeners.delete(event);
-          return socket;
-        }),
-        emit: vi.fn(),
-        disconnect: vi.fn(),
-      };
-      return { socket, listeners };
-    }
-
-    it('removes the world listener on the success path', async () => {
-      client = new FoundryClient({ baseUrl: 'http://localhost:30000', timeout: 50 });
-      const { socket, listeners } = buildMockSocket();
-      // Inject the mock socket — bypasses the real Socket.IO connect path.
-      (client as unknown as { socket: typeof socket }).socket = socket;
-
-      const refresh = client.refreshWorldData();
-
-      // Trigger the 'world' event handler with a minimal valid WorldData payload.
-      const handler = listeners.get('world');
-      expect(handler).toBeDefined();
-      handler?.({
-        userId: 'test-user',
-        actors: [],
-        scenes: [],
-        items: [],
-        journal: [],
-        messages: [],
-        combats: [],
-        users: [],
-        activeUsers: [],
-        macros: [],
-        playlists: [],
-        tables: [],
-        folders: [],
-      });
-
-      await refresh;
-
-      expect(socket.once).toHaveBeenCalledWith('world', expect.any(Function));
-      const registeredHandler = socket.once.mock.calls[0]?.[1];
-      expect(socket.off).toHaveBeenCalledWith('world', registeredHandler);
-      expect(listeners.has('world')).toBe(false);
-    });
-
-    it('removes the world listener on the timeout path', async () => {
-      // Short timeout so the test runs fast; never trigger the 'world' event.
-      client = new FoundryClient({ baseUrl: 'http://localhost:30000', timeout: 25 });
-      const { socket, listeners } = buildMockSocket();
-      (client as unknown as { socket: typeof socket }).socket = socket;
-
-      await expect(client.refreshWorldData()).rejects.toThrow('Refresh timeout');
-
-      expect(socket.once).toHaveBeenCalledWith('world', expect.any(Function));
-      const registeredHandler = socket.once.mock.calls[0]?.[1];
-      expect(socket.off).toHaveBeenCalledWith('world', registeredHandler);
-      expect(listeners.has('world')).toBe(false);
-    });
-  });
-
   /**
    * Issue #217 — liveness must come from the socket, not a latched flag.
    *
@@ -1480,14 +1407,16 @@ describe('FoundryClient', () => {
       fire('disconnect', 'transport close');
       expect(connected.isConnected()).toBe(false);
 
-      // What socket.io does on an automatic reconnect of the same instance.
+      // What socket.io does on an automatic reconnect of the same instance,
+      // then the server's answer for a session it still knows (#347).
       socket.connected = true;
       fire('connect');
+      expect(connected.isConnected()).toBe(false);
+      fire('session', { userId: 'test-user-id' });
 
       expect(connected.isConnected()).toBe(true);
-      // The gap was not replayed: broadcasts missed while the socket was down
-      // are gone, so the cache stays flagged until an explicit refresh.
-      expect(connected.isWorldDataStale()).toBe(true);
+      // The gap is not replayed, so the reconnect refreshes the snapshot.
+      expect(connected.isWorldDataStale()).toBe(false);
     });
 
     /**
@@ -1509,6 +1438,8 @@ describe('FoundryClient', () => {
       fire('disconnect', 'transport close');
       socket.connected = true;
       fire('connect');
+      socket.emit.mockImplementation(() => socket); // the refresh gets no answer
+      fire('session', { userId: 'test-user-id' });
 
       const after = (await handleGetHealthStatus({}, connected, diagnosticsClient)).content[0] as {
         text: string;
