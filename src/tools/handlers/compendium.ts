@@ -3,8 +3,8 @@
  *
  * Read-only search across FoundryVTT compendium packs by name and metadata.
  * Compendium data is not part of the cached worldData snapshot, so this tool
- * requires the REST API module (FOUNDRY_API_KEY). Without it the search
- * returns gracefully empty and the handler explains why.
+ * requires the REST bridge (FOUNDRY_API_KEY with FOUNDRY_REST_URL). When the
+ * bridge does not answer, the search returns empty and the handler explains why.
  */
 
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
@@ -85,7 +85,7 @@ export async function handleSearchCompendium(
       result.restAvailable === false
         ? result.unavailableReason
           ? `\n\n_Note: compendium search could not run: ${result.unavailableReason}; returning no results._`
-          : '\n\n_Note: compendium search requires FOUNDRY_API_KEY (REST API module); returning no results._'
+          : '\n\n_Note: compendium search requires the REST bridge (FOUNDRY_API_KEY and FOUNDRY_REST_URL); returning no results._'
         : '';
 
     const cursorNote = result.nextCursor
