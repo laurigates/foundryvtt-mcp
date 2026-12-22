@@ -31,6 +31,11 @@ local/CI parity.
   (`parity.integration.test.ts`, against the harness on `:30000`) has no global
   setup and skips itself unless its environment is complete, so running that
   file alone never waits for the container.
+- The `live` project connects to `FOUNDRY_TEST_URL`, default
+  `http://localhost:30001`, resolved in `tests/integration/target.ts` for both
+  the global setup and the specs. It must be a local URL. `FOUNDRY_URL` is
+  ignored there, because an `.env` may point it at a real server and the
+  mutation specs write (#331); only the `parity` project reads it.
 - **Running it:** needs (a) `.env.integration` (copy from
   `.env.integration.example` — the file is gitignored and ships only as the
   `.example`) holding a real `FOUNDRY_LICENSE_KEY` and your real foundryvtt.com
