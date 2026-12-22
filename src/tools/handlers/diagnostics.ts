@@ -6,7 +6,7 @@
 
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { DiagnosticsClient } from '../../diagnostics/client.js';
-import type { LogEntry } from '../../diagnostics/types.js';
+import type { LogEntry, LogSearchParams } from '../../diagnostics/types.js';
 import { LogEntrySchema } from '../../diagnostics/types.js';
 import type { ConnectionReport, FoundryClient } from '../../foundry/client.js';
 import {
@@ -19,8 +19,31 @@ import { withToolError } from './utils.js';
 /** Valid log levels recognized by the tool schema */
 const VALID_LOG_LEVELS = new Set(['debug', 'info', 'warn', 'error', 'log', 'notification']);
 
-/** Hard upper bound on entries returned, regardless of caller-supplied limit */
+/** Hard upper bound on entries returned; also the most the bridge buffers and returns */
 const MAX_LOG_LIMIT = 1000;
+
+/** Levels the bridge records and accepts as a filter; it rejects any other with HTTP 400 */
+const BRIDGE_LOG_LEVELS: readonly LogEntry['level'][] = ['log', 'info', 'warn', 'error'];
+
+/**
+ * What to ask the bridge for. Without parameters it returns its newest 50
+ * entries of any level, so filtering only afterwards misses older matches. It
+ * filters by one level; for anything else, fetch the whole buffer.
+ */
+function recentLogsRequest(
+  limit: number,
+  levels: Set<string> | null,
+  sinceMs: number | null,
+): LogSearchParams {
+  const level =
+    levels?.size === 1 ? BRIDGE_LOG_LEVELS.find((candidate) => levels.has(candidate)) : undefined;
+  return {
+    lines: levels === null || level ? limit : MAX_LOG_LIMIT,
+    ...(level && { level }),
+    // The bridge excludes entries at exactly `since`; this tool includes them.
+    ...(sinceMs !== null && { since: new Date(sinceMs - 1).toISOString() }),
+  };
+}
 
 /** Default number of search hits rendered when the caller supplies no limit */
 const DEFAULT_SEARCH_LIMIT = 50;
@@ -37,8 +60,9 @@ const STALE_WORLD_DATA_NOTICE =
 /**
  * Handles recent log retrieval requests
  *
- * Filtering is applied after fetching all logs from the underlying source:
- * - `limit`: clamps result count (default 20, hard cap 1000)
+ * The bridge filters where it can ({@link recentLogsRequest}); every filter is
+ * applied again here:
+ * - `limit`: keeps the newest entries (default 20, hard cap 1000)
  * - `level`: case-insensitive match against log entry level; unrecognized values are silently ignored
  * - `since`: ISO 8601 timestamp; entries older than this are excluded; unparseable values are silently ignored
  */
@@ -53,7 +77,7 @@ export async function handleGetRecentLogs(
   const { limit = 20, level, since } = args;
 
   // Clamp limit to [1, MAX_LOG_LIMIT]
-  const effectiveLimit = Math.min(Math.max(1, limit ?? 20), MAX_LOG_LIMIT);
+  const effectiveLimit = Math.min(Math.max(1, Math.floor(limit ?? 20)), MAX_LOG_LIMIT);
 
   // Normalize level filter: resolve to a Set of valid lowercase level strings, or null if none recognized
   let levelFilter: Set<string> | null = null;
@@ -77,7 +101,9 @@ export async function handleGetRecentLogs(
   }
 
   return withToolError('get recent logs', async () => {
-    const response = await diagnosticsClient.getRecentLogs();
+    const response = await diagnosticsClient.getRecentLogs(
+      recentLogsRequest(effectiveLimit, levelFilter, sinceMs),
+    );
     let entries = response.logs;
 
     // Apply level filter
@@ -94,8 +120,8 @@ export async function handleGetRecentLogs(
       });
     }
 
-    // Apply limit
-    entries = entries.slice(0, effectiveLimit);
+    // Apply limit; entries arrive oldest first
+    entries = entries.slice(-effectiveLimit);
 
     const logEntries = entries
       .map((entry) => `[${entry.timestamp}] **${entry.level.toUpperCase()}** ${entry.message}`)
