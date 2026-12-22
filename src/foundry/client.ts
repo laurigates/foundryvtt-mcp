@@ -587,25 +587,33 @@ export class FoundryClient {
    * alone reads the same with the bridge down and with no GM logged in. When
    * it answers, the state becomes `no-foundry-answer`; the original error and
    * any pause stay. Does nothing after any other outcome.
+   *
+   * The check bypasses the recording REST client: it is not the request being
+   * explained, and one that finishes meanwhile must keep its own outcome.
    */
   async checkUnansweredRest(): Promise<void> {
-    const rest = this.rest;
-    if (!rest || this.restState !== 'unreachable' || !this.restTimedOut) {
+    if (this.restBaseUrl === undefined || !this.hasUnansweredRest()) {
       return;
     }
-    const lastError = this.restLastError;
-    let answered: boolean;
     try {
-      await rest.get('/api/status', { timeout: REST_STATUS_TIMEOUT_MS });
-      answered = true;
-    } catch (error) {
-      answered = hasHttpResponse(error);
+      await axios.get('/api/status', {
+        baseURL: this.restBaseUrl,
+        timeout: REST_STATUS_TIMEOUT_MS,
+        validateStatus: () => true,
+      });
+    } catch {
+      return;
     }
-    // The response interceptor recorded this check as the last request; put
-    // back the outcome of the request being explained.
-    this.restState = answered ? 'no-foundry-answer' : 'unreachable';
-    this.restLastError = lastError;
-    this.restTimedOut = !answered;
+    if (this.hasUnansweredRest()) {
+      this.restLinkLive = true;
+      this.restState = 'no-foundry-answer';
+      this.restTimedOut = false;
+    }
+  }
+
+  /** True while the last recorded REST outcome is a timeout. */
+  private hasUnansweredRest(): boolean {
+    return this.restState === 'unreachable' && this.restTimedOut;
   }
 
   /** Pauses still running, whole bridge first. */
