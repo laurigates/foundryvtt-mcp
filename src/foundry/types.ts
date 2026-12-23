@@ -64,6 +64,8 @@ export interface FoundryActor {
     }
   >;
   level?: number;
+  /** Challenge rating; dnd5e NPCs have this instead of a level. */
+  cr?: number;
   experience?: {
     value: number;
     max: number;
@@ -81,7 +83,7 @@ export interface FoundryActor {
 }
 
 /** A displayed {@link FoundryActor} value that can be derived-and-absent. */
-export type DerivedActorField = 'ac' | 'hpMax';
+export type DerivedActorField = 'ac' | 'hpMax' | 'saves';
 
 /**
  * Represents an item (weapon, armor, spell, etc.) in FoundryVTT
@@ -203,7 +205,8 @@ export interface FoundryScene {
   // Scene lighting
   globalLight: boolean;
   globalLightThreshold?: number;
-  darkness: number;
+  /** 0 (day) to 1 (night); absent when the source does not report it. */
+  darkness?: number;
   // Tokens and objects on the scene
   tokens?: FoundryToken[];
   walls?: FoundryWall[];
@@ -785,6 +788,8 @@ export interface GeneratedQuest {
  */
 export interface WorldActor {
   _id: string;
+  /** Document statistics; `systemId` names the game system that wrote the data. */
+  _stats?: { systemId?: string | null };
   name: string;
   type: string;
   img?: string;
@@ -824,6 +829,8 @@ export interface WorldScene {
   navigation: boolean;
   img?: string;
   background?: Record<string, unknown>;
+  initialLevel?: string | null;
+  levels?: Array<Record<string, unknown>>;
   width: number;
   height: number;
   padding: number;
@@ -835,8 +842,11 @@ export interface WorldScene {
   sounds?: Array<Record<string, unknown>>;
   notes?: Array<Record<string, unknown>>;
   tiles?: Array<Record<string, unknown>>;
-  darkness: number;
-  globalLight: boolean;
+  /** Lighting since v12: `darknessLevel`, `globalLight.enabled` and more. */
+  environment?: Record<string, unknown>;
+  /** Before `environment` existed. */
+  darkness?: number;
+  globalLight?: boolean;
   globalLightThreshold?: number;
   folder?: string | null;
   sort?: number;
@@ -957,7 +967,9 @@ export interface WorldEffect {
   name: string;
   img?: string;
   type?: string;
+  /** From v14 the effect's changes are here, as `system.changes`. */
   system?: Record<string, unknown>;
+  /** v13 only; see `system`. */
   changes?: Array<{
     key: string;
     mode: number;

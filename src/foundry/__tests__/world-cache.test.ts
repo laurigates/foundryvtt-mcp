@@ -144,6 +144,77 @@ describe('applyDocumentBroadcast — top-level documents', () => {
     expect(hp.max).toBe(40);
   });
 
+  it('keeps null as a value and deletes only `-=` keys', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(world, {
+      type: 'Combat',
+      action: 'update',
+      result: [{ _id: COMBAT_ID, turn: null, '-=round': null }],
+    });
+    expect(world.combats[0].turn).toBeNull();
+    expect(world.combats[0]).not.toHaveProperty('round');
+  });
+
+  it('applies the operators v14 sends for a deletion and a replacement', () => {
+    const world = buildWorldData();
+    const update = (system: Record<string, unknown>) =>
+      applyDocumentBroadcast(world, {
+        type: 'Actor',
+        action: 'update',
+        result: [{ _id: ACTOR_ID, system }],
+      });
+    update({ activities: { abc: { type: 'damage' }, def: { type: 'heal', uses: 1 } } });
+
+    update({
+      activities: {
+        abc: { __$OPERATOR$__: 'ForcedDeletion' },
+        def: { __$OPERATOR$__: 'ForcedReplacement', value: { type: 'save' } },
+      },
+    });
+
+    expect(world.actors[0].system.activities).toEqual({ def: { type: 'save' } });
+  });
+
+  it('follows flattened paths instead of storing them as field names', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(world, {
+      type: 'Actor',
+      action: 'update',
+      result: [{ _id: ACTOR_ID, 'system.attributes.hp.value': 5, 'system.details.cr': 2 }],
+    });
+    expect(world.actors[0].system).toEqual({
+      attributes: { hp: { value: 5, max: 40 } },
+      details: { cr: 2 },
+    });
+  });
+
+  it('does not pollute Object.prototype through a flattened path', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(world, {
+      type: 'Actor',
+      action: 'update',
+      result: [{ _id: ACTOR_ID, '__proto__.polluted': 1, 'system.__proto__.polluted': 1 }],
+    });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('applies a page edit to its journal entry', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(
+      world,
+      broadcast({
+        result: [{ _id: JOURNAL_ID, name: 'Recap', pages: [{ _id: 'p1', name: 'A' }] }],
+      }),
+    );
+    applyDocumentBroadcast(world, {
+      type: 'JournalEntryPage',
+      action: 'update',
+      result: [{ _id: 'p1', name: 'B' }],
+      parentUuid: `JournalEntry.${JOURNAL_ID}`,
+    });
+    expect(world.journal[0].pages?.[0]?.name).toBe('B');
+  });
+
   it('ignores an update for a document not in the cache', () => {
     const world = buildWorldData();
     expect(

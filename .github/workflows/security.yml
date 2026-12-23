@@ -18,23 +18,29 @@ jobs:
     name: Dependency Audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Setup Bun
-        uses: oven-sh/setup-bun@v2.2.0
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.x
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      # GHSA-g3hv-75wg-m249 (minimatch < 11.0.1 ReDoS) is ignored because its
-      # only path is the devDependency typedoc > minimatch 10: typedoc 0.28.x
-      # declares minimatch ^10 and crashes on minimatch 11 (TypeStrong/typedoc#3150,
-      # fix in #3151). The ReDoS needs attacker-controlled glob patterns, and
-      # typedoc only globs this repo's own config and entry points.
+      # Two minimatch advisories are ignored because their only path is the
+      # devDependency typedoc > minimatch 10: typedoc 0.28.x declares
+      # minimatch ^10 and crashes on minimatch 11 (TypeStrong/typedoc#3150,
+      # fix in #3151). Neither is reachable here:
+      # - GHSA-g3hv-75wg-m249 (ReDoS, fixed in 11.0.1) needs attacker-controlled
+      #   glob patterns, and typedoc only globs this repo's own config and
+      #   entry points.
+      # - GHSA-c859-jr93-m5j4 (escape() output, fixed in 11.0.8) needs a caller
+      #   of minimatch.escape(), and typedoc imports only the Minimatch class.
       # src/__tests__/audit-ignore-tripwire.test.ts fails once typedoc stops
-      # requiring minimatch < 11, or another package starts to; then drop this.
+      # requiring minimatch < 11, or another package starts to; then drop these.
       - name: Audit dependencies
-        run: bun audit --audit-level=moderate --ignore=GHSA-g3hv-75wg-m249
+        run: bun audit --audit-level=moderate --ignore=GHSA-g3hv-75wg-m249 --ignore=GHSA-c859-jr93-m5j4
 
   # Deterministic secret scan. No actor gate, so bot PRs (Renovate,
   # release-please) are scanned too. Pull requests scan the PR's commits,
@@ -48,7 +54,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -119,14 +125,14 @@ jobs:
       security-events: write
       contents: read
     steps:
-      - uses: actions/checkout@v6.1.0
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4.39.3
+        uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           languages: javascript-typescript
 
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4.39.3
+        uses: github/codeql-action/analyze@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           category: "/language:javascript-typescript"

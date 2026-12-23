@@ -195,7 +195,7 @@ const REST_ITEMS_BODY = {
 
 const MODULE = { id: 'foundryvtt-local-rest-api', title: 'Foundry Local REST API' };
 
-/** The world, system and release parts of `worldData` (release modelled as the other client fixtures do). */
+/** The world, system and release parts of `worldData`; `release` has no `version` on v14 (#339). */
 const SOCKET_WORLD: WorldData = {
   userId: 'parityGamemaster',
   world: {
@@ -207,7 +207,7 @@ const SOCKET_WORLD: WorldData = {
     systemVersion: '5.1.10',
   },
   system: { id: 'dnd5e', title: 'Dungeons & Dragons Fifth Edition', version: '5.1.10' },
-  release: { generation: 14, build: 369, version: '14.369' },
+  release: { generation: 14, channel: 'stable', suffix: 'Stable', build: 369 },
   modules: [{ ...MODULE, active: true }],
   actors: [SOCKET_ACTOR],
   items: [SOCKET_ITEM],
@@ -260,7 +260,7 @@ describe('actor parity: dnd5e character', () => {
   it('labels as unavailable only fields that are known REST-only prepared values', () => {
     // derivedUnavailable is the Socket.IO path's own record of the prepared
     // values it could not compute (#308); each must be a known `prepared` gap.
-    const field = { ac: 'ac.value', hpMax: 'hp.max' } as const;
+    const field = { ac: 'ac.value', hpMax: 'hp.max', saves: 'abilities.*.save' } as const;
     const lines = (socketActor.derivedUnavailable ?? [])
       .map((label) => field[label])
       .filter((path) => KNOWN_GAPS.actor.restOnly[path]?.cause !== 'prepared')
@@ -269,7 +269,7 @@ describe('actor parity: dnd5e character', () => {
           `actor.${path}: Socket.IO labels it unavailable but it is not a known prepared gap`,
       );
     expect(lines, parityMessage(lines)).toEqual([]);
-    expect(socketActor.derivedUnavailable).toEqual(['hpMax', 'ac']);
+    expect(socketActor.derivedUnavailable).toEqual(['hpMax', 'ac', 'saves']);
   });
 
   it('dual mode fills every REST-only field from the bridge and keeps the Socket.IO-only ones', () => {
@@ -305,6 +305,21 @@ describe('item parity: world weapon', () => {
   it('reports only the KNOWN_GAPS fields on one side', () => {
     const lines = gapDrift('item', report);
     expect(lines, parityMessage(lines)).toEqual([]);
+  });
+});
+
+describe('core version sources (#339)', () => {
+  const coreVersion = (world: object, release: object) =>
+    worldInfoToFoundry({ ...SOCKET_WORLD, world, release } as unknown as WorldData).coreVersion;
+
+  it.each([
+    ['the world document', { coreVersion: '14.369' }, { generation: 14, build: 370 }, '14.369'],
+    ['release.version', {}, { generation: 13, version: '13.348' }, '13.348'],
+    ['generation and build', {}, { generation: 14, build: 369 }, '14.369'],
+    ['generation alone', {}, { generation: 14 }, '14'],
+    ['nothing', {}, {}, 'unknown'],
+  ])('reads it from %s', (_source, world, release, expected) => {
+    expect(coreVersion(world, release)).toBe(expected);
   });
 });
 

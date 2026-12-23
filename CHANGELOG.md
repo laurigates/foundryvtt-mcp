@@ -1,5 +1,31 @@
 # Changelog
 
+## [1.8.0](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.7.2...foundryvtt-mcp-v1.8.0) (2026-12-22)
+
+
+### Features
+
+* **tools:** make diagnose_errors run real checks ([#386](https://github.com/laurigates/foundryvtt-mcp/issues/386)) ([231e60d](https://github.com/laurigates/foundryvtt-mcp/commit/231e60d3dcc6b8dd2d01270c27b096d11b696c46))
+
+
+### Bug Fixes
+
+* **actors:** show CR for NPCs and stop inventing ability scores ([#383](https://github.com/laurigates/foundryvtt-mcp/issues/383)) ([c6580ce](https://github.com/laurigates/foundryvtt-mcp/commit/c6580ceff7d6ee6e03027d59c87c07d122450b60))
+* **auth:** use the session cookie Foundry returned on login ([#393](https://github.com/laurigates/foundryvtt-mcp/issues/393)) ([8edb832](https://github.com/laurigates/foundryvtt-mcp/commit/8edb832e3212ef0ffbfd6399003665d334fa67aa)), closes [#350](https://github.com/laurigates/foundryvtt-mcp/issues/350)
+* **client:** apply the MCP's own writes to the cached world data ([#382](https://github.com/laurigates/foundryvtt-mcp/issues/382)) ([2d544e5](https://github.com/laurigates/foundryvtt-mcp/commit/2d544e568b3cb6533b0f659e325043227dfe66ac))
+* **client:** log in again when a reconnected socket has lost its session ([#381](https://github.com/laurigates/foundryvtt-mcp/issues/381)) ([9133e8a](https://github.com/laurigates/foundryvtt-mcp/commit/9133e8ae69504f46cc244c0d86ec9f488eb63c95))
+* **config:** reject out-of-range timeout, retry and TTL values ([#370](https://github.com/laurigates/foundryvtt-mcp/issues/370)) ([6c3b9c4](https://github.com/laurigates/foundryvtt-mcp/commit/6c3b9c485f9f732c070fc073d9d06efcfe7d61a8)), closes [#319](https://github.com/laurigates/foundryvtt-mcp/issues/319)
+* **diagnostics:** let the bridge filter recent logs ([#390](https://github.com/laurigates/foundryvtt-mcp/issues/390)) ([0342c52](https://github.com/laurigates/foundryvtt-mcp/commit/0342c52a8a7840a8a8f2bbea8eedc027f24ebd18))
+* **diagnostics:** name missing saves and a missing GM browser in fallback output ([#374](https://github.com/laurigates/foundryvtt-mcp/issues/374)) ([235a43a](https://github.com/laurigates/foundryvtt-mcp/commit/235a43afece3426b96b85844788de5dc768b145b))
+* **diagnostics:** print the error rate as a percentage ([#373](https://github.com/laurigates/foundryvtt-mcp/issues/373)) ([138421e](https://github.com/laurigates/foundryvtt-mcp/commit/138421e60da493f05d8802fa554f92d598f07da8)), closes [#348](https://github.com/laurigates/foundryvtt-mcp/issues/348)
+* **foundry:** stop declaring a dual-mode REST fallback the client never tries ([#375](https://github.com/laurigates/foundryvtt-mcp/issues/375)) ([8715c2e](https://github.com/laurigates/foundryvtt-mcp/commit/8715c2e64d6ab5aaf97160acee56ab79a1c23eb5)), closes [#332](https://github.com/laurigates/foundryvtt-mcp/issues/332)
+* **resources:** offer only the resources the transport mode can serve ([#377](https://github.com/laurigates/foundryvtt-mcp/issues/377)) ([21f197c](https://github.com/laurigates/foundryvtt-mcp/commit/21f197cf8d7fad0e8a61056c392fd902c4c6d0a0))
+* **scenes:** read lighting from the v13/v14 environment block ([#384](https://github.com/laurigates/foundryvtt-mcp/issues/384)) ([d28f6ca](https://github.com/laurigates/foundryvtt-mcp/commit/d28f6ca35950255023c6ce37844b40125a823e60)), closes [#344](https://github.com/laurigates/foundryvtt-mcp/issues/344) [#325](https://github.com/laurigates/foundryvtt-mcp/issues/325)
+* **scripts:** support dual mode in test-connection and the setup wizard ([#388](https://github.com/laurigates/foundryvtt-mcp/issues/388)) ([da4baef](https://github.com/laurigates/foundryvtt-mcp/commit/da4baef396c3bb95ff077060520f97bc28d41b5e))
+* **server:** exit when the client closes stdin ([#369](https://github.com/laurigates/foundryvtt-mcp/issues/369)) ([bf83707](https://github.com/laurigates/foundryvtt-mcp/commit/bf83707ec18f3a6fc7cee26b8b23aeb9b6d242e8)), closes [#317](https://github.com/laurigates/foundryvtt-mcp/issues/317)
+* **tools:** describe the REST bridge as an augment, not a transport switch ([#378](https://github.com/laurigates/foundryvtt-mcp/issues/378)) ([11f62af](https://github.com/laurigates/foundryvtt-mcp/commit/11f62af2c80a7b235f5507bf47e65f762e196ca1)), closes [#334](https://github.com/laurigates/foundryvtt-mcp/issues/334)
+* **tools:** name the updated item and describe null correctly in update_actor_item ([#392](https://github.com/laurigates/foundryvtt-mcp/issues/392)) ([0381c4e](https://github.com/laurigates/foundryvtt-mcp/commit/0381c4e15563801c9525fb9b37114c49633e60c4))
+
 ## [1.7.2](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.7.1...foundryvtt-mcp-v1.7.2) (2026-11-28)
 
 

@@ -19,8 +19,8 @@ This project uses **bun** as the package manager and **`just`** as the task
 runner (`bun.lock`, `justfile`). Prefer the `just` recipes — they are what CI
 runs and keep local/CI parity.
 
-- `just qa` — one-shot gate before committing: biome lint + `tsc` + Vitest. Run this first.
-- `just check-types` — `tsc --noEmit` only
+- `just qa` — one-shot gate before committing: biome lint + `tsc` (`src/` and `scripts/`) + Vitest with coverage. Run this first.
+- `just check-types` — `tsc --noEmit` on `src/` only; `just check-types-scripts` for `scripts/`
 - `just test` — unit tests (Vitest); `just test-coverage` for coverage
 - `just lint` / `just lint-fix` — biome check (the linter+formatter); `lint-fix` auto-fixes
 - `just build` — compile TypeScript

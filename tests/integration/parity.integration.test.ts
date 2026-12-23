@@ -111,10 +111,24 @@ describe.skipIf(missing.length > 0)(title, () => {
       'the bridge did not serve the dual client (a GM browser client must run the module)',
     ).toBe('ok');
 
-    const characters = (dual.getWorldData()?.actors ?? [])
-      .filter((actor) => actor.type === 'character')
-      .slice(0, MAX_ACTORS);
+    const characters = (dual.getWorldData()?.actors ?? []).filter(
+      (actor) => actor.type === 'character',
+    );
     for (const raw of characters) {
+      if (compared.length === MAX_ACTORS) {
+        break;
+      }
+      // A class item whose data fails validation in the browser is missing from
+      // the prepared actor, level included. That is broken world data, not a
+      // difference between the transports (#339).
+      const { data: answer } = await rest.restGet(`/api/actors/${raw._id}`);
+      const prepared = (answer as { data?: { items?: Array<{ type: string }> } }).data?.items;
+      const classes = (items: Array<{ type: string }> | undefined) =>
+        (items ?? []).filter((item) => item.type === 'class').length;
+      if (classes(prepared) < classes(raw.items)) {
+        console.warn(`parity: skipped ${raw._id}, a class item failed to prepare`);
+        continue;
+      }
       compared.push({
         id: raw._id,
         socket: worldActorToFoundry(raw),
@@ -171,6 +185,18 @@ describe.skipIf(missing.length > 0)(title, () => {
       ].map((line) => `${id}: ${line}`);
     });
     expect(lines, parityMessage(lines)).toEqual([]);
+  });
+
+  it('dual mode searches compendium packs through the bridge', async () => {
+    // Both clients end at GET /api/compendium/search, so this checks that dual
+    // mode routes there and that the live response maps; it is not a comparison
+    // of two sources. dnd5e worlds ship packs that contain a "sword".
+    const params = { query: 'sword', limit: 5 };
+    const viaDual = await dual.searchCompendium(params);
+    expect(viaDual.restAvailable, viaDual.unavailableReason).not.toBe(false);
+    expect(viaDual.results.length).toBeGreaterThan(0);
+    expect(viaDual.results.length).toBeLessThanOrEqual(params.limit);
+    expect(viaDual).toEqual(await rest.searchCompendium(params));
   });
 
   it('agrees on world info and reports exactly the KNOWN_GAPS world fields on one side', async () => {

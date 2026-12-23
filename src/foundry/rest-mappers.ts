@@ -24,6 +24,7 @@
  */
 
 import { z } from 'zod';
+import { readSceneBackground, readSceneGrid } from './scene-metadata.js';
 import type {
   ActorSearchResult,
   CompendiumSearchEntry,
@@ -155,6 +156,7 @@ const RestActorSummarySchema = z.looseObject({
   type: z.string(),
   img: nullishString,
   level: nullishNumber,
+  cr: nullishNumber,
   hp: z.looseObject({ current: nullishNumber, max: nullishNumber }).nullish(),
   ac: nullishNumber,
 });
@@ -187,6 +189,9 @@ function toFoundryActor(rest: RestActorDetail): FoundryActor {
     actor.ac = { value: rest.ac };
   }
   setIfPresent(actor, 'level', rest.level);
+  if (rest.type === 'npc') {
+    setIfPresent(actor, 'cr', rest.cr);
+  }
   if (rest.abilities) {
     const abilities: NonNullable<FoundryActor['abilities']> = {};
     for (const [key, ability] of Object.entries(rest.abilities)) {
@@ -273,6 +278,7 @@ const RestSceneSchema = z.looseObject({
   img: nullishString,
   dimensions: z.looseObject({ width: z.number(), height: z.number() }),
   background: z.looseObject({ offsetX: nullishNumber, offsetY: nullishNumber }).nullish(),
+  grid: z.unknown().optional(),
   darkness: nullishNumber,
   globalLight: z.boolean().nullish(),
 });
@@ -302,6 +308,8 @@ export function mapRestScene(body: unknown, route: string): FoundryScene {
     darkness: rest.darkness ?? 0,
   };
   setIfPresent(scene, 'img', rest.img);
+  setIfPresent(scene, 'background', readSceneBackground(rest.background));
+  setIfPresent(scene, 'grid', readSceneGrid(rest.grid));
   return scene;
 }
 

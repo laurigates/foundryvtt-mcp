@@ -240,6 +240,44 @@ describe('authenticateFoundry — session cookie on the Socket.IO handshake (#20
     vi.resetAllMocks();
   });
 
+  it('bounds both /join requests, so a silent server cannot hang the login', async () => {
+    await authenticateFoundry('http://localhost:30000', 'abc123DEF456ghij', 'pw');
+
+    const bounded = expect.objectContaining({ timeout: expect.any(Number) });
+    expect(mockAxios.get).toHaveBeenCalledWith(expect.any(String), bounded);
+    expect(mockAxios.post).toHaveBeenCalledWith(expect.any(String), expect.any(Object), bounded);
+  });
+
+  it('returns the new session set on successful login instead of the anonymous cookie', async () => {
+    mockAxios.post = vi.fn().mockResolvedValue({
+      status: 200,
+      headers: {
+        'set-cookie': [
+          'not-session=ignore-this; Path=/',
+          'session=logged-in-session; Path=/; HttpOnly',
+        ],
+      },
+      data: { status: 'success' },
+    });
+
+    const { session } = await authenticateFoundry(
+      'http://localhost:30000',
+      'abc123DEF456ghij',
+      'pw',
+    );
+    expect(mockAxios.post).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.any(Object),
+      expect.objectContaining({
+        headers: expect.objectContaining({ Cookie: 'session=test-session-cookie' }),
+      }),
+    );
+    expect(sessionSocketOptions(session)).toMatchObject({
+      extraHeaders: { Cookie: 'session=logged-in-session' },
+      query: { session: 'logged-in-session' },
+    });
+  });
+
   it('passes the session as a Cookie header, not only as a query param', async () => {
     const { socket } = buildMockSocket([{ _id: 'resolvedDocId123', name: 'Gamemaster' }]);
     mockIo.mockReturnValue(socket);

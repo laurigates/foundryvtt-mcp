@@ -81,7 +81,7 @@ describe('Compendium handlers', () => {
 
       const text = result.content[0].text;
       expect(text).toContain('No compendium entries found');
-      expect(text).toContain('requires FOUNDRY_API_KEY');
+      expect(text).toContain('requires the REST bridge');
     });
 
     it('names the bridge failure instead of the missing key when the bridge is down', async () => {
@@ -98,7 +98,7 @@ describe('Compendium handlers', () => {
 
       const text = result.content[0].text;
       expect(text).toContain('the REST bridge is unavailable (HTTP 404)');
-      expect(text).not.toContain('requires FOUNDRY_API_KEY');
+      expect(text).not.toContain('requires the REST bridge');
     });
 
     it('surfaces the next-page cursor when more results remain', async () => {

@@ -3,7 +3,9 @@
  * Waits for the FoundryVTT container to be ready before running tests.
  */
 
-const FOUNDRY_URL = process.env.FOUNDRY_URL || 'http://localhost:30001';
+import { resolveTestUrl } from './target.js';
+
+const FOUNDRY_URL = resolveTestUrl(process.env);
 const MAX_WAIT_MS = 120_000;
 const POLL_INTERVAL_MS = 2_000;
 
