@@ -14,17 +14,17 @@ Releases via **release-please** + npm publish (`.github/workflows/release-please
 The workflow mints a short-lived token from the **Release Please GitHub App**:
 
 ```yaml
-- uses: actions/create-github-app-token@v3
+- uses: actions/create-github-app-token@<commit SHA> # v3.4.0
   id: app-token
   with:
-    app-id: ${{ vars.RELEASE_PLEASE_APP_ID }}
+    client-id: ${{ vars.RELEASE_PLEASE_CLIENT_ID }}
     private-key: ${{ secrets.RELEASE_PLEASE_PRIVATE_KEY }}
 - uses: googleapis/release-please-action@v5
   with:
     token: ${{ steps.app-token.outputs.token }}
 ```
 
-`RELEASE_PLEASE_APP_ID` (var) + `RELEASE_PLEASE_PRIVATE_KEY` (secret) are
+`RELEASE_PLEASE_CLIENT_ID` (var) + `RELEASE_PLEASE_PRIVATE_KEY` (secret) are
 distributed by **gitops** to every repo flagged `release_please = true` in
 `laurigates/gitops/repositories.tf`. Do **not** reintroduce a standalone PAT
 (`RELEASE_PLEASE_TOKEN`) — a PAT expires silently and stalls releases until
