@@ -34,10 +34,11 @@
 
 1. Fork the repository
 2. Create a feature branch from the latest upstream `main`: `git switch -c feature/amazing-feature upstream/main`
-3. Make your changes and add tests
-4. Commit: `git commit -m 'feat: add amazing feature'`
-5. Push: `git push origin feature/amazing-feature`
-6. Open a Pull Request
+3. Install the git hooks with [pre-commit](https://pre-commit.com/): `pre-commit install`
+4. Make your changes and add tests
+5. Commit: `git commit -m 'feat: add amazing feature'`
+6. Push: `git push origin feature/amazing-feature`
+7. Open a Pull Request
 
 ## Code Style
 

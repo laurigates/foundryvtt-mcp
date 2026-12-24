@@ -27,7 +27,7 @@ runs and keep local/CI parity.
 - `just test-e2e` — end-to-end tests (Playwright, headless)
 - `just antipatterns` — ast-grep anti-pattern scan
 
-A pre-commit hook (lint-staged) runs `biome check --write` on staged files, so
+The pre-commit hooks (`pre-commit install`) run `biome check --write` on staged files, so
 formatting is auto-applied at commit time. When only specific files need
 formatting (e.g. avoiding pre-existing lint debt elsewhere), run
 `bunx biome check --write <paths>` on just those files.

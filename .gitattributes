@@ -1,0 +1,7 @@
+# Text files are stored and checked out with LF.
+* text=auto eol=lf
+
+# Generated: collapsed in diffs, left out of language stats.
+.release-please-manifest.json linguist-generated
+CHANGELOG.md linguist-generated
+bun.lock linguist-generated
