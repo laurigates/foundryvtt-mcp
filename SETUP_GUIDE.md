@@ -273,7 +273,7 @@ LOG_LEVEL=warn
 
 Once you have a working connection:
 
-1. **Explore all available tools**: Check the README for a complete list
+1. **Explore all available tools**: See [docs/guides/tools.md](docs/guides/tools.md) for the complete list
 2. **Customize for your game**: Many tools can be configured for specific game systems
 3. **Add more features**: The server is extensible - add your own tools and resources
 4. **Contribute**: Found bugs or want new features? Contributions welcome!

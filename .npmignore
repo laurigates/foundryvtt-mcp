@@ -2,7 +2,9 @@
 .claude/
 .env*
 .github/
-.husky/
+.pre-commit-config.yaml
+.project-standards.yaml
+.editorconfig
 .mcp.json
 .release-please-manifest.json
 

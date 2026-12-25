@@ -82,7 +82,9 @@ tmp/
 temp/
 
 # Editor directories and files
-.vscode/
+**/.vscode/*
+!/.vscode/settings.json
+!/.vscode/extensions.json
 .idea/
 
 # Claude local settings (user-specific)
@@ -116,3 +118,7 @@ test-results/
 playwright-report/
 .env.integration
 tests/integration/logs/
+
+# Claude Code runtime state (managed by /configure:gitignore)
+/worktrees/
+.claude/scheduled_tasks.lock

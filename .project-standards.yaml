@@ -1,9 +1,19 @@
 standards_version: "2025.1"
 project_type: typescript
-last_configured: "2026-05-12"
+last_configured: "2026-12-24"
 components:
   docs: "2025.1"
   docs_level: standard
   docs_languages:
     - typescript
   docs_generator: typedoc
+  pre-commit: "2025.1"
+  gitattributes: "2025.1"
+  gitignore: "2025.1"
+  linting: "2025.1"
+  formatting: "2025.1"
+  editor: "2025.1"
+  justfile: "2025.1"
+  coverage: "2025.1"
+
+deviations: []
