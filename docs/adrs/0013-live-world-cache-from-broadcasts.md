@@ -31,7 +31,7 @@ Foundry already sends every change to connected clients as a `modifyDocument` br
 
 **Negative:**
 - **The writer's own changes are not broadcast back to it** (13.348 and 14.369 send the broadcast to every socket except the requester's). `modifyDocument()` does not apply its own ack, so a read right after an MCP write still returns the pre-write value until `refresh_world_data`. Read from the server source, not yet confirmed live (#323).
-- Changes to synthetic token actors (unlinked tokens, `Scene.<sid>.Token.<tid>.Actor.<aid>`) are not applied.
+- Item and effect changes on unlinked tokens (parent `Scene.<sid>.Token.<tid>.ActorDelta.<did>`) are applied to the token's `delta` (#395). Updates to the delta itself (its HP or name) are not.
 - Broadcasts missed while disconnected are lost; only a refresh recovers them.
 
 ## Alternatives Considered
