@@ -93,6 +93,21 @@ describe('foundry://combat resource', () => {
     expect(combat.combatants.map((c) => c.name)).toEqual(['Bob', 'Alice', 'Charlie']);
   });
 
+  it('fills in the token name of a combatant that stores none (#395)', async () => {
+    const combat = makeUnsortedCombat({
+      combatants: [
+        { _id: 'c1', tokenId: 't1', name: null, initiative: 1, hidden: false, defeated: false },
+      ],
+    });
+    const payload = await readJson('foundry://combat', {
+      getCombatState: vi.fn().mockReturnValue(combat),
+      findToken: vi.fn().mockReturnValue({ scene: {}, token: { name: 'Goblin 2' } }),
+    });
+
+    expect((payload.combat as WorldCombat).combatants[0]?.name).toBe('Goblin 2');
+    expect(combat.combatants[0]?.name).toBeNull();
+  });
+
   it('emits a null combat when no encounter is active', async () => {
     const payload = await readJson('foundry://combat', {
       getCombatState: vi.fn().mockReturnValue(null),
