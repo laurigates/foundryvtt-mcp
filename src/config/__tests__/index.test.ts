@@ -261,6 +261,28 @@ describe('Config', () => {
       expect(config.cache.enabled).toBe(false);
     });
   });
+
+  describe('FOUNDRY_WRITE_ENABLED', () => {
+    it.each([
+      ['true', true],
+      ['false', false],
+      ['TRUE', false],
+      ['1', false],
+      ['', false],
+      [undefined, false],
+    ])('%j switches writes to %s', async (value, enabled) => {
+      process.env = { ...mockEnv };
+      if (value !== undefined) {
+        process.env.FOUNDRY_WRITE_ENABLED = value;
+      }
+
+      const { config, resetConfig } = await import('../index.js');
+      resetConfig();
+
+      expect(config.foundry.writeEnabled).toBe(enabled);
+    });
+  });
+
   describe('FOUNDRY_REST_URL (REST bridge augment)', () => {
     it('reads the bridge URL', async () => {
       process.env = {

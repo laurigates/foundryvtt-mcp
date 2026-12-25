@@ -31,6 +31,8 @@ pids/
 # Coverage directory used by tools like istanbul
 coverage/
 *.lcov
+reports/mutation/
+.stryker-tmp/
 
 # nyc test coverage
 .nyc_output
