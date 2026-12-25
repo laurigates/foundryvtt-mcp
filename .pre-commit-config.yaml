@@ -23,12 +23,14 @@ repos:
     rev: v8.30.1
     hooks:
       - id: gitleaks
+        # The global `exclude` would skip this hook when a commit has only excluded files.
+        always_run: true
   # The Biome from package.json, so the hook and `bun run lint` agree.
   - repo: local
     hooks:
       - id: biome-check
         name: biome check
-        entry: bunx biome check --write --no-errors-on-unmatched --files-ignore-unknown=true
+        entry: bunx --no-install biome check --write --no-errors-on-unmatched --files-ignore-unknown=true
         language: system
         types_or: [javascript, jsx, ts, tsx, json]
   - repo: https://github.com/rhysd/actionlint
