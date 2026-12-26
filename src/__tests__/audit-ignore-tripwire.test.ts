@@ -55,12 +55,29 @@ function floorMajor(range: string): number {
   return match ? Number(match[0]) : Number.NaN;
 }
 
-/** Names of lock packages whose declared minimatch range can resolve below FIXED_MAJOR. */
+/** The minimatch major the lock installs for the package at `key`, looked up as Node would. */
+function installedMinimatchMajor(packages: Record<string, LockEntry>, key: string): number {
+  for (let path = key; path !== ''; path = path.slice(0, Math.max(0, path.lastIndexOf('/')))) {
+    const nested = packages[`${path}/minimatch`];
+    if (nested) {
+      return floorMajor(nested[0]);
+    }
+  }
+  return floorMajor(packages.minimatch?.[0] ?? '');
+}
+
+/**
+ * Names of lock packages that declare a minimatch range below FIXED_MAJOR and have no
+ * override in package.json that installs a newer one for them.
+ */
 function vulnerableMinimatchDependents(lockText: string): string[] {
   const { packages } = parseBunLock(lockText);
-  const names = Object.values(packages).flatMap(([ident, , meta]) => {
+  const names = Object.entries(packages).flatMap(([key, [ident, , meta]]) => {
     const range = meta?.dependencies?.minimatch ?? meta?.optionalDependencies?.minimatch;
     if (range === undefined || floorMajor(range) >= FIXED_MAJOR) {
+      return [];
+    }
+    if (installedMinimatchMajor(packages, key) >= FIXED_MAJOR) {
       return [];
     }
     return [ident.slice(0, ident.lastIndexOf('@'))];
@@ -155,6 +172,21 @@ describe('bun audit --ignore tripwire (#247, #278)', () => {
         lockWith({ typedoc: '^10.2.5', glob: '^10.2.2' }),
       );
       expect(problems).toEqual([expect.stringContaining('also declared by glob;')]);
+    });
+
+    it('passes for a package that an override gives minimatch 11, and only for that one', () => {
+      const deps = lockWith({ typedoc: '^10.2.5', '@scope/tool': '~10.2.4', glob: '^10.2.2' });
+      const lockAt = (path: string): string =>
+        deps.replace(
+          '"packages": {',
+          `"packages": { "${path}": ["minimatch@11.0.10", "", {}, "sha512-x"], "minimatch": ["minimatch@10.2.6", "", {}, "sha512-x"],`,
+        );
+      expect(staleIgnoreProblems(ignoringWorkflow, lockAt('@scope/tool/minimatch'))).toEqual([
+        expect.stringContaining('also declared by glob;'),
+      ]);
+      expect(staleIgnoreProblems(ignoringWorkflow, lockAt('glob/minimatch'))).toEqual([
+        expect.stringContaining('also declared by @scope/tool;'),
+      ]);
     });
 
     it('fires when the lock resolves a minimatch 11 that is still vulnerable', () => {

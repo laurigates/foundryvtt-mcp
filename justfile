@@ -76,6 +76,11 @@ test-watch:
 test-coverage:
     bun run test:coverage
 
+# Mutation tests: change src/ in small ways, list what no test catches (e.g. `just mutation --mutate src/tools/router.ts`)
+[group: "test"]
+mutation *args:
+    bun run test:mutation {{ args }}
+
 # Test connection to FoundryVTT server
 [group: "test"]
 test-connection:
