@@ -164,7 +164,17 @@ describe.skipIf(missing.length > 0)(title, () => {
       restOnly: [...new Set(reports.flatMap((report) => report.restOnly))].sort(),
       socketOnly: [...new Set(reports.flatMap((report) => report.socketOnly))].sort(),
     };
-    const lines = gapDrift('actor', union);
+    // Temporary HP is null in the source unless an actor has some right now.
+    // Read from the raw actors, so a mapper that drops the value still fails.
+    const ids = new Set(compared.map(({ id }) => id));
+    const hasTempHp = (dual.getWorldData()?.actors ?? []).some((raw) => {
+      const attributes = raw.system?.attributes as { hp?: { temp?: unknown } } | undefined;
+      return ids.has(raw._id) && typeof attributes?.hp?.temp === 'number';
+    });
+    if (!hasTempHp) {
+      console.warn('parity: no compared actor has temporary HP, so hp.temp is not checked');
+    }
+    const lines = gapDrift('actor', union, hasTempHp ? [] : ['hp.temp']);
     const note =
       lines.length > 0
         ? [

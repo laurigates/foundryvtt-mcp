@@ -56,7 +56,14 @@ const TOP_LEVEL_COLLECTIONS: Record<string, keyof WorldData> = {
 /** Parent document name → embedded document name → the parent's array field. */
 const EMBEDDED_COLLECTIONS: Record<string, Record<string, string>> = {
   Actor: { Item: 'items', ActiveEffect: 'effects' },
-  Scene: { Token: 'tokens', AmbientLight: 'lights', Wall: 'walls', Drawing: 'drawings' },
+  Scene: {
+    Token: 'tokens',
+    AmbientLight: 'lights',
+    Wall: 'walls',
+    Drawing: 'drawings',
+    // v14 only; holds the scene background that `scene-metadata.ts` reads.
+    Level: 'levels',
+  },
   JournalEntry: { JournalEntryPage: 'pages' },
   Combat: { Combatant: 'combatants' },
   Item: { ActiveEffect: 'effects' },

@@ -6,7 +6,7 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { DiagnosticsClient } from '../../diagnostics/client.js';
 import type { FoundryClient } from '../../foundry/client.js';
 import { logger } from '../../utils/logger.js';
-import { getTurnOrder } from './combat-order.js';
+import { getCombatantName, getTurnOrder } from './combat-order.js';
 import { withToolError } from './utils.js';
 
 export async function handleReadResource(
@@ -207,12 +207,23 @@ async function getUsersResource(foundryClient: FoundryClient) {
  * "the Nth combatant I just read" resolve to the wrong document, so the emitted
  * `combatants` are re-ordered here through the shared `getTurnOrder()` helper.
  *
+ * Names are filled in as in `get_combat_state`: the source data has none for a
+ * combatant created from a token (#395).
+ *
  * `getTurnOrder()` sorts a copy: the cached array is a live reference into
  * worldData and must not be reordered as a side effect of a read.
  */
 async function getCombatResource(foundryClient: FoundryClient) {
   const cached = foundryClient.getCombatState();
-  const combat = cached ? { ...cached, combatants: getTurnOrder(cached) } : cached;
+  const combat = cached
+    ? {
+        ...cached,
+        combatants: getTurnOrder(cached).map((c) => ({
+          ...c,
+          name: getCombatantName(c, foundryClient),
+        })),
+      }
+    : cached;
   return {
     contents: [
       {
