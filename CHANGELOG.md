@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.8.2](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.8.1...foundryvtt-mcp-v1.8.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **cache:** apply scene map note changes to the cached world ([#401](https://github.com/laurigates/foundryvtt-mcp/issues/401)) ([ca04ee8](https://github.com/laurigates/foundryvtt-mcp/commit/ca04ee8319713e9335b7278a6c97316d6d9bbf55))
+* **cache:** apply v14 scene level changes to the cached world ([#400](https://github.com/laurigates/foundryvtt-mcp/issues/400)) ([6c64d7b](https://github.com/laurigates/foundryvtt-mcp/commit/6c64d7b99f48caacbcef94db9d2b640729133548))
+* **tools:** name combatants after their token ([#403](https://github.com/laurigates/foundryvtt-mcp/issues/403)) ([53ea540](https://github.com/laurigates/foundryvtt-mcp/commit/53ea540428d93332534febeb4c7f84de6666ebd2))
+
 ## [1.8.1](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.8.0...foundryvtt-mcp-v1.8.1) (2026-12-24)
 
 
