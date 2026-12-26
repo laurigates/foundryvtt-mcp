@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { worldSceneToFoundry } from '../scene-metadata.js';
 import type { WorldData } from '../types.js';
 import {
   applyDocumentBroadcast,
@@ -14,6 +15,7 @@ const JOURNAL_ID = 'cccccccccccccccc';
 const SCENE_ID = 'dddddddddddddddd';
 const TOKEN_ID = 'eeeeeeeeeeeeeeee';
 const COMBAT_ID = 'ffffffffffffffff';
+const LEVEL_ID = '9999999999999999';
 
 /** Minimal WorldData with just the collections the tests touch. */
 const buildWorldData = (): WorldData =>
@@ -329,6 +331,61 @@ describe('applyDocumentBroadcast — embedded documents', () => {
       parentUuid: `Scene.${SCENE_ID}`,
     });
     expect(world.scenes[0].tokens?.[0]).toMatchObject({ x: 500, y: 750 });
+  });
+
+  describe('scene levels (v14)', () => {
+    const levelBroadcast = (over: Partial<DocumentBroadcast>): DocumentBroadcast =>
+      broadcast({ type: 'Level', parentUuid: `Scene.${SCENE_ID}`, ...over });
+
+    const buildLeveledWorld = (): WorldData => {
+      const world = buildWorldData();
+      world.scenes[0].initialLevel = LEVEL_ID;
+      world.scenes[0].levels = [
+        { _id: LEVEL_ID, name: 'Ground', background: { src: 'maps/old.webp', tint: '#ffffff' } },
+      ];
+      return world;
+    };
+
+    it('reports the new background after a level update', () => {
+      const world = buildLeveledWorld();
+      const applied = applyDocumentBroadcast(
+        world,
+        levelBroadcast({
+          action: 'update',
+          result: [{ _id: LEVEL_ID, background: { src: 'maps/new.webp' } }],
+        }),
+      );
+      expect(applied).toBe(true);
+      expect(worldSceneToFoundry(world.scenes[0]).background).toBe('maps/new.webp');
+      expect(world.scenes[0].levels?.[0]).toMatchObject({
+        name: 'Ground',
+        background: { tint: '#ffffff' },
+      });
+    });
+
+    it('adds a created level, materializing an absent levels array', () => {
+      const world = buildWorldData();
+      const applied = applyDocumentBroadcast(
+        world,
+        levelBroadcast({
+          action: 'create',
+          result: [{ _id: LEVEL_ID, background: { src: 'maps/first.webp' } }],
+        }),
+      );
+      expect(applied).toBe(true);
+      expect(worldSceneToFoundry(world.scenes[0]).background).toBe('maps/first.webp');
+    });
+
+    it('removes a deleted level', () => {
+      const world = buildLeveledWorld();
+      const applied = applyDocumentBroadcast(
+        world,
+        levelBroadcast({ action: 'delete', result: [LEVEL_ID] }),
+      );
+      expect(applied).toBe(true);
+      expect(world.scenes[0].levels).toEqual([]);
+      expect(worldSceneToFoundry(world.scenes[0]).background).toBeUndefined();
+    });
   });
 
   it('adds a combatant to its parent combat', () => {
