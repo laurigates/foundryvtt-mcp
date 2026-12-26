@@ -8,6 +8,7 @@ import {
   parseDocumentBroadcast,
   parseUserActivity,
 } from '../world-cache.js';
+import { searchWorldDocuments } from '../world-search.js';
 
 const ACTOR_ID = 'aaaaaaaaaaaaaaaa';
 const ITEM_ID = 'bbbbbbbbbbbbbbbb';
@@ -15,6 +16,7 @@ const JOURNAL_ID = 'cccccccccccccccc';
 const SCENE_ID = 'dddddddddddddddd';
 const TOKEN_ID = 'eeeeeeeeeeeeeeee';
 const COMBAT_ID = 'ffffffffffffffff';
+const NOTE_ID = '8888888888888888';
 const LEVEL_ID = '9999999999999999';
 
 /** Minimal WorldData with just the collections the tests touch. */
@@ -331,6 +333,30 @@ describe('applyDocumentBroadcast — embedded documents', () => {
       parentUuid: `Scene.${SCENE_ID}`,
     });
     expect(world.scenes[0].tokens?.[0]).toMatchObject({ x: 500, y: 750 });
+  });
+
+  it('makes created, edited and deleted map notes visible to world search', () => {
+    const world = buildWorldData();
+    const noteBroadcast = (over: Partial<DocumentBroadcast>): DocumentBroadcast =>
+      broadcast({ type: 'Note', parentUuid: `Scene.${SCENE_ID}`, ...over });
+    const found = (query: string): boolean =>
+      JSON.stringify(searchWorldDocuments(world, query)).includes(SCENE_ID);
+
+    applyDocumentBroadcast(
+      world,
+      noteBroadcast({ action: 'create', result: [{ _id: NOTE_ID, text: 'Hidden crypt' }] }),
+    );
+    expect(found('crypt')).toBe(true);
+
+    applyDocumentBroadcast(
+      world,
+      noteBroadcast({ action: 'update', result: [{ _id: NOTE_ID, text: 'Smuggler cave' }] }),
+    );
+    expect(found('crypt')).toBe(false);
+    expect(found('smuggler')).toBe(true);
+
+    applyDocumentBroadcast(world, noteBroadcast({ action: 'delete', result: [NOTE_ID] }));
+    expect(found('smuggler')).toBe(false);
   });
 
   describe('scene levels (v14)', () => {
