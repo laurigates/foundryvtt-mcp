@@ -67,6 +67,7 @@ const EMBEDDED_COLLECTIONS: Record<string, Record<string, string>> = {
   JournalEntry: { JournalEntryPage: 'pages' },
   Combat: { Combatant: 'combatants' },
   Item: { ActiveEffect: 'effects' },
+  ActorDelta: { Item: 'items', ActiveEffect: 'effects' },
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -269,13 +270,92 @@ function applyToCollection(
 }
 
 /**
+ * Applies a change to one of an unlinked token's delta collections (#395).
+ *
+ * A delta collection records differences from the world actor's collection, so
+ * it needs what Foundry's own delta collection does on top of a plain one:
+ * deleting an inherited document leaves a tombstone, creating over a tombstone
+ * replaces it, and updating an inherited document first copies it in.
+ *
+ * @returns true if the collection changed
+ */
+function applyToDeltaCollection(
+  records: Array<Record<string, unknown>>,
+  inherited: Array<Record<string, unknown>>,
+  action: DocumentBroadcast['action'],
+  result: unknown[],
+): boolean {
+  if (action === 'delete') {
+    let changed = applyToCollection(records, action, result);
+    for (const id of result) {
+      if (inherited.some((doc) => doc._id === id)) {
+        records.push({ _id: id, _tombstone: true });
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  for (const doc of result) {
+    if (!isRecord(doc)) {
+      continue;
+    }
+    const index = records.findIndex((record) => record._id === doc._id);
+    if (action === 'create' && records[index]?._tombstone) {
+      records.splice(index, 1);
+    }
+    const base = inherited.find((candidate) => candidate._id === doc._id);
+    if (action === 'update' && index === -1 && base) {
+      records.push(structuredClone(base));
+    }
+  }
+  return applyToCollection(records, action, result);
+}
+
+/**
+ * Applies a change parented to `Scene.<sid>.Token.<tid>.ActorDelta.<did>`: an
+ * item or effect on an unlinked token's actor.
+ *
+ * @returns true if the cache changed
+ */
+function applyToTokenDelta(
+  worldData: WorldData,
+  ids: { sceneId: string | undefined; tokenId: string | undefined; deltaId: string | undefined },
+  { type, action, result }: DocumentBroadcast,
+): boolean {
+  const field = EMBEDDED_COLLECTIONS.ActorDelta?.[type];
+  const scene = worldData.scenes?.find((s) => s._id === ids.sceneId);
+  const token = scene?.tokens?.find((t) => t._id === ids.tokenId);
+  if (!field || !token) {
+    return false;
+  }
+
+  // Foundry stores no delta until the token's actor first diverges.
+  const delta = isRecord(token.delta) ? token.delta : { _id: ids.deltaId };
+  const records = Array.isArray(delta[field]) ? delta[field] : [];
+  const actor = worldData.actors?.find((a) => a._id === token.actorId);
+  const inherited = (actor as Record<string, unknown> | undefined)?.[field];
+
+  const changed = applyToDeltaCollection(
+    records,
+    Array.isArray(inherited) ? inherited : [],
+    action,
+    result,
+  );
+  if (changed) {
+    delta[field] = records;
+    token.delta = delta;
+  }
+  return changed;
+}
+
+/**
  * Resolves the parent document a broadcast targets.
  *
- * Handles the simple `<Type>.<id>` form. The synthetic-token-actor form
- * (`Scene.<sid>.Token.<tid>.Actor.<aid>`, used for unlinked tokens) is **not**
- * resolved: that actor is a per-token delta rather than a document in any cached
- * collection, so those broadcasts are dropped and the affected token actor stays
- * stale until `refresh_world_data`.
+ * Handles the simple `<Type>.<id>` form; an unlinked token's delta goes through
+ * {@link applyToTokenDelta} instead. Deeper parents (an effect on an item, for
+ * example) are not resolved: those broadcasts are dropped and the document
+ * stays stale until `refresh_world_data`.
  */
 function resolveParent(
   worldData: WorldData,
@@ -316,8 +396,8 @@ function resolveParent(
  * Applies a validated broadcast to the cached world state, in place.
  *
  * @returns true if the cache changed; false when the broadcast targets something
- *   not cached (an unmodelled document type, an unknown parent, a synthetic
- *   token actor), in which case the cache is left untouched.
+ *   not cached (an unmodelled document type, an unknown parent), in which case
+ *   the cache is left untouched.
  */
 export function applyDocumentBroadcast(
   worldData: WorldData,
@@ -329,6 +409,12 @@ export function applyDocumentBroadcast(
   }
 
   if (parentUuid) {
+    const segments = parentUuid.split('.');
+    if (segments.length === 6 && segments[0] === 'Scene' && segments[4] === 'ActorDelta') {
+      const [, sceneId, , tokenId, , deltaId] = segments;
+      return applyToTokenDelta(worldData, { sceneId, tokenId, deltaId }, broadcast);
+    }
+
     const resolved = resolveParent(worldData, parentUuid);
     if (!resolved) {
       return false;

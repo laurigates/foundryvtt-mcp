@@ -24,7 +24,14 @@ import { createConnectedClient } from './setup.js';
 
 interface LocatedToken {
   scene: WorldScene;
-  token: { _id: string; x: number; y: number; actorId?: string; actorLink?: boolean };
+  token: {
+    _id: string;
+    x: number;
+    y: number;
+    actorId?: string;
+    actorLink?: boolean;
+    delta?: { _id?: string | null } | null;
+  };
 }
 
 describe('Token write operations', () => {
@@ -80,7 +87,7 @@ describe('Token write operations', () => {
       const parentUuid =
         token.actorLink === true
           ? `Actor.${token.actorId}`
-          : `Scene.${scene._id}.Token.${token._id}.Actor.${token.actorId}`;
+          : `Scene.${scene._id}.Token.${token._id}.ActorDelta.${token.delta?._id ?? token._id}`;
 
       const effect = await client.createActorStatusEffect(parentUuid, 'prone');
       // Revert: remove the effect we just applied.

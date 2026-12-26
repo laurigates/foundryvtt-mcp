@@ -8,6 +8,7 @@ const SCENE_ID = 'ssssssssssssssss'; // 16 alphanumeric chars
 const TOKEN_ID = 'tttttttttttttttt';
 const ACTOR_ID = 'aaaaaaaaaaaaaaaa';
 const EFFECT_ID = 'eeeeeeeeeeeeeeee';
+const DELTA_ID = 'llllllllllllllll';
 
 /** Builds a minimal WorldScene carrying one token. */
 const makeScene = (token: Record<string, unknown>): WorldScene =>
@@ -97,7 +98,7 @@ describe('Token mutation handlers', () => {
       expect(client.deleteActorEffect).not.toHaveBeenCalled();
     });
 
-    it('targets the synthetic actor UUID for an unlinked token', async () => {
+    it('targets the token delta for an unlinked token without a stored delta (#395)', async () => {
       const token = { _id: TOKEN_ID, name: 'Goblin', actorId: ACTOR_ID, actorLink: false };
       const client = createMockClient({
         located: { scene: makeScene(token), token },
@@ -107,9 +108,67 @@ describe('Token mutation handlers', () => {
       await handleApplyStatusEffect({ tokenId: TOKEN_ID, statusId: 'stunned' }, client);
 
       expect(client.createActorStatusEffect).toHaveBeenCalledWith(
-        `Scene.${SCENE_ID}.Token.${TOKEN_ID}.Actor.${ACTOR_ID}`,
+        `Scene.${SCENE_ID}.Token.${TOKEN_ID}.ActorDelta.${TOKEN_ID}`,
         'stunned',
       );
+    });
+
+    it('uses the stored delta id when it differs from the token id (#395)', async () => {
+      const token = {
+        _id: TOKEN_ID,
+        actorId: ACTOR_ID,
+        actorLink: false,
+        delta: {
+          _id: DELTA_ID,
+          effects: [{ _id: EFFECT_ID, name: 'Prone', statuses: ['prone'] }],
+        },
+      };
+      const client = createMockClient({ located: { scene: makeScene(token), token } });
+
+      await handleApplyStatusEffect(
+        { tokenId: TOKEN_ID, statusId: 'prone', active: false },
+        client,
+      );
+
+      expect(client.deleteActorEffect).toHaveBeenCalledWith(
+        `Scene.${SCENE_ID}.Token.${TOKEN_ID}.ActorDelta.${DELTA_ID}`,
+        EFFECT_ID,
+      );
+    });
+
+    it('sees a status an unlinked token inherits from its world actor', async () => {
+      const token = { _id: TOKEN_ID, actorId: ACTOR_ID, actorLink: false };
+      const actor = { effects: [{ _id: EFFECT_ID, name: 'Prone', statuses: ['prone'] }] };
+      const client = createMockClient({
+        located: { scene: makeScene(token), token },
+        actor: actor as unknown as WorldActor,
+      });
+
+      const result = await handleApplyStatusEffect(
+        { tokenId: TOKEN_ID, statusId: 'prone' },
+        client,
+      );
+
+      expect(result.content[0].text).toContain('already active');
+      expect(client.createActorStatusEffect).not.toHaveBeenCalled();
+    });
+
+    it('applies a status whose inherited effect the token has removed', async () => {
+      const token = {
+        _id: TOKEN_ID,
+        actorId: ACTOR_ID,
+        actorLink: false,
+        delta: { _id: TOKEN_ID, effects: [{ _id: EFFECT_ID, _tombstone: true }] },
+      };
+      const actor = { effects: [{ _id: EFFECT_ID, name: 'Prone', statuses: ['prone'] }] };
+      const client = createMockClient({
+        located: { scene: makeScene(token), token },
+        actor: actor as unknown as WorldActor,
+      });
+
+      await handleApplyStatusEffect({ tokenId: TOKEN_ID, statusId: 'prone' }, client);
+
+      expect(client.createActorStatusEffect).toHaveBeenCalled();
     });
 
     it('is a no-op when applying an already-present status', async () => {
@@ -263,9 +322,9 @@ describe('FoundryClient token mutations', () => {
     });
   });
 
-  it('createActorStatusEffect accepts the unlinked synthetic-actor UUID form', async () => {
+  it('createActorStatusEffect accepts the unlinked token-delta UUID form', async () => {
     const { client, emit } = buildClient({});
-    const uuid = `Scene.${SCENE_ID}.Token.${TOKEN_ID}.Actor.${ACTOR_ID}`;
+    const uuid = `Scene.${SCENE_ID}.Token.${TOKEN_ID}.ActorDelta.${TOKEN_ID}`;
     await client.createActorStatusEffect(uuid, 'stunned', { name: 'Stunned', img: 'x.png' });
     const [, body] = emit.mock.calls[0] as unknown[] as [string, Record<string, unknown>];
     expect(body).toMatchObject({
@@ -276,6 +335,54 @@ describe('FoundryClient token mutations', () => {
         parentUuid: uuid,
       },
     });
+  });
+
+  it('rejects the Token.<id>.Actor.<id> form, which the server refuses (#395)', async () => {
+    const { client, emit } = buildClient({});
+    const uuid = `Scene.${SCENE_ID}.Token.${TOKEN_ID}.Actor.${ACTOR_ID}`;
+    await expect(client.createActorStatusEffect(uuid, 'prone')).rejects.toThrow(
+      /Invalid actor UUID/,
+    );
+    await expect(client.deleteActorEffect(uuid, EFFECT_ID)).rejects.toThrow(/Invalid actor UUID/);
+    expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('applies then removes a status on an unlinked token without a refresh (#395)', async () => {
+    const { client, emit } = buildClient({});
+    const token = { _id: TOKEN_ID, name: 'Goblin', actorId: ACTOR_ID, actorLink: false };
+    (client as unknown as { worldData: unknown }).worldData = {
+      actors: [{ _id: ACTOR_ID, name: 'Goblin', type: 'npc', system: {} }],
+      scenes: [makeScene(token)],
+    };
+    emit.mockImplementation((_event, payload, cb) => {
+      const { action, operation } = payload as {
+        action: string;
+        operation: { data?: object[]; ids?: string[] };
+      };
+      const result =
+        action === 'create'
+          ? operation.data?.map((d) => ({ ...d, _id: EFFECT_ID }))
+          : operation.ids;
+      cb({ result });
+    });
+
+    const args = { tokenId: TOKEN_ID, statusId: 'prone' };
+    await handleApplyStatusEffect(args, client);
+    const again = await handleApplyStatusEffect(args, client);
+    const removed = await handleApplyStatusEffect({ ...args, active: false }, client);
+
+    expect(again.content[0].text).toContain('already active');
+    expect(removed.content[0].text).toContain('Removed status effect');
+    expect(emit.mock.calls.map(([, body]) => body)).toMatchObject([
+      { action: 'create' },
+      {
+        action: 'delete',
+        operation: {
+          ids: [EFFECT_ID],
+          parentUuid: `Scene.${SCENE_ID}.Token.${TOKEN_ID}.ActorDelta.${TOKEN_ID}`,
+        },
+      },
+    ]);
   });
 
   it('deleteActorEffect emits an ActiveEffect delete carrying ids and parentUuid', async () => {

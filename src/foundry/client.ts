@@ -216,10 +216,12 @@ const SORT_INTEGER_DENSITY = 100000;
 /**
  * Accepts the two parent-UUID forms a token's actor can take:
  *  - `Actor.<id>` — a world-linked actor (`actorLink: true`)
- *  - `Scene.<sid>.Token.<tid>.Actor.<aid>` — an unlinked token's synthetic actor
+ *  - `Scene.<sid>.Token.<tid>.ActorDelta.<did>` — an unlinked token's delta,
+ *    which stores what differs from the world actor. `Actor` in that position
+ *    is a client-side alias; the server rejects it (#395).
  */
 const TOKEN_ACTOR_UUID_PATTERN =
-  /^(Actor\.[a-zA-Z0-9]{16}|Scene\.[a-zA-Z0-9]{16}\.Token\.[a-zA-Z0-9]{16}\.Actor\.[a-zA-Z0-9]{16})$/;
+  /^(Actor\.[a-zA-Z0-9]{16}|Scene\.[a-zA-Z0-9]{16}\.Token\.[a-zA-Z0-9]{16}\.ActorDelta\.[a-zA-Z0-9]{16})$/;
 
 /**
  * Loggable summary of why a REST call failed (#254).
@@ -2079,8 +2081,8 @@ export class FoundryClient {
    * `ActiveEffect` is an embedded document of `Actor`, so the create is sent with
    * the actor's parent UUID:
    *  - `Actor.<id>` for a world-linked actor (`actorLink: true`)
-   *  - `Scene.<sid>.Token.<tid>.Actor.<aid>` for an unlinked token's synthetic
-   *    actor (the per-token delta).
+   *  - `Scene.<sid>.Token.<tid>.ActorDelta.<did>` for an unlinked token (its
+   *    per-token delta).
    *
    * The effect carries a `statuses` array, matching how FoundryVTT v11+ models
    * conditions (`Actor#toggleStatusEffect` toggles by this field).
