@@ -38,7 +38,6 @@
     "docs": "typedoc src/index.ts --out build/docs --exclude '**/*.test.ts'",
     "docs:serve": "npm run docs && npx http-server build/docs",
     "setup": "npm run clean && npm run build && npm run test-connection",
-    "prepare": "husky",
     "prepublishOnly": "bun run build"
   },
   "keywords": [
@@ -86,8 +85,6 @@
     "@stryker-mutator/vitest-runner": "10.2.0",
     "@types/node": "26.6.6",
     "@vitest/coverage-v8": "5.1.1",
-    "husky": "9.1.7",
-    "lint-staged": "17.6.1",
     "rimraf": "6.1.4",
     "tsx": "4.23.15",
     "typedoc": "0.28.20",
@@ -119,10 +116,5 @@
     "@stryker-mutator/core": {
       "minimatch": "11.0.10"
     }
-  },
-  "lint-staged": {
-    "*.{ts,tsx,js,jsx,json,css}": [
-      "biome check --write --no-errors-on-unmatched --files-ignore-unknown=true"
-    ]
   }
 }
