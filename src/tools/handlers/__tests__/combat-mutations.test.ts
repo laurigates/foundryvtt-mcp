@@ -117,6 +117,41 @@ describe('computeNextTurn', () => {
   });
 });
 
+describe('names of combatants created from tokens (#395)', () => {
+  const unnamed = (_id: string, tokenId: string, initiative: number) => ({
+    _id,
+    tokenId,
+    initiative,
+    hidden: false,
+    defeated: false,
+  });
+  const buildClient = () =>
+    ({
+      getCombatState: vi.fn(() =>
+        makeCombat({
+          combatants: [unnamed(COMBATANT_ID, 'Orc', 15), unnamed('eeeeeeeeeeeeeeee', 'Elf', 10)],
+        }),
+      ),
+      findToken: vi.fn((tokenId: string) => ({ scene: {}, token: { name: tokenId } })),
+      getRawActor: vi.fn(),
+      updateCombat: vi.fn(),
+      setCombatantInitiative: vi.fn(),
+    }) as unknown as FoundryClient;
+
+  it('next_turn prints the token name', async () => {
+    const result = await handleNextTurn({}, buildClient());
+    expect(result.content[0].text).toContain('**Now acting:** Elf');
+  });
+
+  it('set_initiative prints the token name of who is still acting', async () => {
+    const result = await handleSetInitiative(
+      { combatantId: 'eeeeeeeeeeeeeeee', initiative: 20 },
+      buildClient(),
+    );
+    expect(result.content[0].text).toContain('**Still acting:** Orc');
+  });
+});
+
 describe('Combat mutation handlers', () => {
   const createMockClient = (opts: {
     combat?: WorldCombat | null;

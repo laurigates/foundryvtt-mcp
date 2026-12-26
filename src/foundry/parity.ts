@@ -219,10 +219,15 @@ export const KNOWN_GAPS: Readonly<Record<ParityDocument, KnownGaps>> = {
  * Differences between the observed gaps and KNOWN_GAPS, one line each; empty
  * when they match exactly. A known gap that was not observed has closed; an
  * observed gap that is not known has opened.
+ *
+ * @param unexercised - known Socket.IO-only fields for which none of the
+ *   compared source documents holds a value; their absence says nothing about
+ *   the transports, so it is not reported as closed (#395)
  */
 export function gapDrift(
   document: ParityDocument,
   observed: { readonly restOnly: readonly string[]; readonly socketOnly: readonly string[] },
+  unexercised: readonly string[] = [],
 ): string[] {
   const known = KNOWN_GAPS[document];
   const lines: string[] = [];
@@ -233,7 +238,7 @@ export function gapDrift(
   for (const [, label, other, knownSide, observedSide] of sides) {
     const seen = new Set(observedSide);
     for (const [field, gap] of Object.entries(knownSide)) {
-      if (!seen.has(field)) {
+      if (!seen.has(field) && !(label === 'Socket.IO-only' && unexercised.includes(field))) {
         lines.push(
           `${document}.${field}: known ${label} gap (${gap.cause}) closed: ${other} now reports it, or it is gone from both`,
         );

@@ -257,6 +257,21 @@ describe('actor parity: dnd5e character', () => {
     expect(lines, parityMessage(lines)).toEqual([]);
   });
 
+  it('does not call a gap closed when no compared actor holds the field (#395)', () => {
+    const observed = {
+      restOnly: report.restOnly,
+      socketOnly: report.socketOnly.filter((field) => field !== 'hp.temp'),
+    };
+    expect(gapDrift('actor', observed)).toEqual([expect.stringContaining('actor.hp.temp: known')]);
+    expect(gapDrift('actor', observed, ['hp.temp'])).toEqual([]);
+
+    // The bridge starting to send the field is still reported.
+    const opened = { ...observed, restOnly: [...observed.restOnly, 'hp.temp'] };
+    expect(gapDrift('actor', opened, ['hp.temp'])).toEqual([
+      expect.stringContaining('actor.hp.temp: new REST-only field'),
+    ]);
+  });
+
   it('labels as unavailable only fields that are known REST-only prepared values', () => {
     // derivedUnavailable is the Socket.IO path's own record of the prepared
     // values it could not compute (#308); each must be a known `prepared` gap.
