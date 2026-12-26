@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.1](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.8.0...foundryvtt-mcp-v1.8.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* **deps:** bump axios to 1.22.0 for GHSA-26pv-57r2-4g6r ([#397](https://github.com/laurigates/foundryvtt-mcp/issues/397)) ([887ce10](https://github.com/laurigates/foundryvtt-mcp/commit/887ce103d985764ca29b0ebb48a2767aee861dd9))
+
 ## [1.8.0](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.7.2...foundryvtt-mcp-v1.8.0) (2026-12-22)
 
 

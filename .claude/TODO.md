@@ -199,7 +199,7 @@
 
 ### Code Quality
 - [ ] Increase test coverage to 95%+
-- [ ] Add mutation testing with Stryker
+- [x] Add mutation testing with Stryker (`just mutation`)
 - [ ] Implement bundle size monitoring
 - [ ] Add accessibility testing for web components
 
