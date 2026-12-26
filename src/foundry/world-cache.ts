@@ -62,6 +62,8 @@ const EMBEDDED_COLLECTIONS: Record<string, Record<string, string>> = {
     Wall: 'walls',
     Drawing: 'drawings',
     Note: 'notes',
+    // v14 only; holds the scene background that `scene-metadata.ts` reads.
+    Level: 'levels',
   },
   JournalEntry: { JournalEntryPage: 'pages' },
   Combat: { Combatant: 'combatants' },
