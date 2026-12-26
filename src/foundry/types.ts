@@ -925,7 +925,11 @@ export interface WorldCombat {
     actorId?: string;
     tokenId?: string;
     sceneId?: string;
-    name: string;
+    /**
+     * Absent or null unless someone renamed the combatant: Foundry's client
+     * shows the token's name instead. Print it through `getCombatantName()`.
+     */
+    name?: string | null;
     img?: string;
     initiative: number | null;
     hidden: boolean;
