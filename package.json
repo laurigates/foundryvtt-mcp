@@ -17,6 +17,7 @@
     "test": "vitest run",
     "test:watch": "vitest --watch",
     "test:coverage": "vitest run --coverage",
+    "test:mutation": "stryker run",
     "test:ui": "vitest --ui",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
@@ -37,7 +38,6 @@
     "docs": "typedoc src/index.ts --out build/docs --exclude '**/*.test.ts'",
     "docs:serve": "npm run docs && npx http-server build/docs",
     "setup": "npm run clean && npm run build && npm run test-connection",
-    "prepare": "husky",
     "prepublishOnly": "bun run build"
   },
   "keywords": [
@@ -81,10 +81,10 @@
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
     "@playwright/test": "1.65.1",
+    "@stryker-mutator/core": "10.2.0",
+    "@stryker-mutator/vitest-runner": "10.2.0",
     "@types/node": "26.6.6",
     "@vitest/coverage-v8": "5.1.1",
-    "husky": "9.1.7",
-    "lint-staged": "17.6.1",
     "rimraf": "6.1.4",
     "tsx": "4.23.15",
     "typedoc": "0.28.20",
@@ -112,11 +112,9 @@
     "form-data": "4.0.6",
     "ws": "8.23.0",
     "markdown-it": "14.3.3",
-    "qs": "6.17.1"
-  },
-  "lint-staged": {
-    "*.{ts,tsx,js,jsx,json,css}": [
-      "biome check --write --no-errors-on-unmatched --files-ignore-unknown=true"
-    ]
+    "qs": "6.17.1",
+    "@stryker-mutator/core": {
+      "minimatch": "11.0.10"
+    }
   }
 }
