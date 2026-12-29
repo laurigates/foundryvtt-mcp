@@ -10,7 +10,7 @@ The FoundryVTT MCP Server demonstrates **exceptional architectural sophisticatio
 
 **Issue Identified**: The tool routing in `src/tools/router.ts` uses a large switch statement with manual inline validation, while formal JSON schemas exist unused in `src/tools/definitions.ts`.
 
-**Evidence**: 
+**Evidence**:
 - Router uses switch dispatch: `src/tools/router.ts:41-46`
 - Schemas defined but unused for validation: `src/tools/definitions.ts:13-21`
 
@@ -18,7 +18,7 @@ The FoundryVTT MCP Server demonstrates **exceptional architectural sophisticatio
 
 **Recommendation**: Implement Command Pattern with schema-driven validation:
 1. Create `Tool` interface with `name`, `schema`, and `execute` method
-2. Implement each tool as separate class 
+2. Implement each tool as separate class
 3. Use JSON Schema validator (ajv) for automatic validation
 4. Transform router into simple registry
 
@@ -34,7 +34,7 @@ The FoundryVTT MCP Server demonstrates **exceptional architectural sophisticatio
 
 **Impact**: Tight coupling to FoundryVTT's WebSocket implementation details, limited event handling capabilities.
 
-**Recommendation**: 
+**Recommendation**:
 1. **Short-term**: Replace Map with Node.js EventEmitter
 2. **Long-term**: Investigate socket.io-client library
 
@@ -44,7 +44,7 @@ The FoundryVTT MCP Server demonstrates **exceptional architectural sophisticatio
 
 **Issue Identified**: Caching configuration exists and is enabled by default, but no implementation found.
 
-**Evidence**: 
+**Evidence**:
 - Configuration present: `src/config/index.ts:64-69`
 - No caching logic in FoundryClient or handlers
 
@@ -68,13 +68,13 @@ The FoundryVTT MCP Server demonstrates **exceptional architectural sophisticatio
 
 ## Architectural Excellence Validated
 
-### ✅ **Design Patterns**: 
+### ✅ **Design Patterns**:
 - Command Pattern in tool system with dependency injection
-- Strategy Pattern for dual connection management 
+- Strategy Pattern for dual connection management
 - Layered Architecture with clear domain separation
 - Builder Pattern in configuration system
 
-### ✅ **Type Safety**: 
+### ✅ **Type Safety**:
 - Strict TypeScript configuration with comprehensive runtime validation
 - Zod schemas for configuration management
 - No `any` types found - excellent discipline
@@ -113,7 +113,7 @@ The FoundryVTT MCP Server demonstrates **exceptional architectural sophisticatio
 - HTTP request size limits: 50MB maximum
 - URL validation in configuration system
 
-**Authentication Security**: 
+**Authentication Security**:
 - Multiple strategies without credential leakage
 - Environment variable configuration
 - Session token management for credential-based auth
@@ -173,7 +173,7 @@ The FoundryVTT MCP Server demonstrates **exceptional architectural sophisticatio
 - Professional development practices ensure long-term maintainability
 - Dual authentication options serve diverse user preferences
 
-### **Scaling Potential**: 
+### **Scaling Potential**:
 - **Near-term**: Multiple concurrent AI assistants supported with minimal changes
 - **Medium-term**: Multi-instance support with configuration profiles
 - **Long-term**: Multi-tenant architecture feasible with authentication and resource management
@@ -196,7 +196,7 @@ Transform the tool system into a true plugin architecture enabling community dev
 - Hot-loading capabilities for development
 - Community marketplace for tool sharing
 
-### **Configuration Profiles** 
+### **Configuration Profiles**
 Support multiple FoundryVTT instances for power users:
 - Named configuration profiles
 - Environment-specific settings

@@ -19,10 +19,10 @@ export default defineConfig({
       // (statements 74.5, branches 67.8, functions 76.6, lines 74.8):
       // it catches a drop without failing on noise. Raise it as coverage grows.
       thresholds: {
-        statements: 72,
-        branches: 65,
-        functions: 74,
-        lines: 72,
+        statements: 87,
+        branches: 82,
+        functions: 86,
+        lines: 87,
       },
     },
   },

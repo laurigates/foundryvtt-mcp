@@ -45,7 +45,7 @@ jobs:
   # Deterministic secret scan. No actor gate, so bot PRs (Renovate,
   # release-please) are scanned too. Pull requests scan the PR's commits,
   # pushes scan the pushed range, the weekly schedule scans all history.
-  # Locally, .husky/pre-commit runs `gitleaks protect --staged` with the
+  # Locally, the gitleaks pre-commit hook scans staged changes with the
   # same .gitleaks.toml.
   secrets:
     name: Secret Scan (gitleaks)

@@ -54,7 +54,7 @@
 **Effort**: Low | **Impact**: Medium
 
 **Tasks**:
-- [ ] Install `husky` for git hooks
+- [x] Install git hooks (`pre-commit install`)
 - [ ] Configure pre-commit hook to run:
   - [ ] `npm run lint`
   - [ ] `npm run test`
@@ -199,7 +199,7 @@
 
 ### Code Quality
 - [ ] Increase test coverage to 95%+
-- [ ] Add mutation testing with Stryker
+- [x] Add mutation testing with Stryker (`just mutation`)
 - [ ] Implement bundle size monitoring
 - [ ] Add accessibility testing for web components
 
