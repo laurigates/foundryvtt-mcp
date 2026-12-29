@@ -30,6 +30,8 @@ export interface DocumentBroadcast {
   result: unknown[];
   /** Present for embedded documents: "Actor.<id>", "Scene.<id>", … */
   parentUuid?: string;
+  /** The change drops a token delta's own record, so the world actor's shows again. */
+  restoreDelta?: boolean;
 }
 
 /**
@@ -107,6 +109,9 @@ export function parseDocumentBroadcast(payload: unknown): DocumentBroadcast | nu
   const parentUuid = isRecord(operation) ? operation.parentUuid : undefined;
   if (typeof parentUuid === 'string' && parentUuid) {
     broadcast.parentUuid = parentUuid;
+  }
+  if (isRecord(operation) && operation.restoreDelta === true) {
+    broadcast.restoreDelta = true;
   }
   return broadcast;
 }
@@ -276,25 +281,33 @@ function applyToCollection(
  * A delta collection records differences from the world actor's collection, so
  * it needs what Foundry's own delta collection does on top of a plain one:
  * deleting an inherited document leaves a tombstone, creating over a tombstone
- * replaces it, and updating an inherited document first copies it in.
+ * replaces it, and updating an inherited document first copies it in. A change
+ * flagged `restoreDelta` drops the delta's record, tombstone or not.
  *
  * @returns true if the collection changed
  */
 function applyToDeltaCollection(
   records: Array<Record<string, unknown>>,
   inherited: Array<Record<string, unknown>>,
-  action: DocumentBroadcast['action'],
-  result: unknown[],
+  { action, result, restoreDelta }: DocumentBroadcast,
 ): boolean {
   if (action === 'delete') {
-    let changed = applyToCollection(records, action, result);
-    for (const id of result) {
+    const isTombstoned = (id: unknown) =>
+      records.some((record) => record._id === id && record._tombstone);
+    const ids = result.filter((id) => !isTombstoned(id));
+    let changed = applyToCollection(records, action, ids);
+    for (const id of ids) {
       if (inherited.some((doc) => doc._id === id)) {
         records.push({ _id: id, _tombstone: true });
         changed = true;
       }
     }
     return changed;
+  }
+
+  if (restoreDelta) {
+    const ids = result.map((doc) => (isRecord(doc) ? doc._id : undefined));
+    return applyToCollection(records, 'delete', ids);
   }
 
   for (const doc of result) {
@@ -322,9 +335,9 @@ function applyToDeltaCollection(
 function applyToTokenDelta(
   worldData: WorldData,
   ids: { sceneId: string | undefined; tokenId: string | undefined; deltaId: string | undefined },
-  { type, action, result }: DocumentBroadcast,
+  broadcast: DocumentBroadcast,
 ): boolean {
-  const field = EMBEDDED_COLLECTIONS.ActorDelta?.[type];
+  const field = EMBEDDED_COLLECTIONS.ActorDelta?.[broadcast.type];
   const scene = worldData.scenes?.find((s) => s._id === ids.sceneId);
   const token = scene?.tokens?.find((t) => t._id === ids.tokenId);
   if (!field || !token) {
@@ -340,8 +353,7 @@ function applyToTokenDelta(
   const changed = applyToDeltaCollection(
     records,
     Array.isArray(inherited) ? inherited : [],
-    action,
-    result,
+    broadcast,
   );
   if (changed) {
     delta[field] = records;

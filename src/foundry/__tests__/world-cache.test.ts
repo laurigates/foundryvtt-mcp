@@ -477,8 +477,8 @@ describe('applyDocumentBroadcast on an unlinked token delta (#395)', () => {
   it('leaves a tombstone for an inherited document, once, and not on the world actor', () => {
     const { world, token, apply } = buildUnlinked();
 
-    apply('Item', 'delete', [ITEM_ID]);
-    apply('Item', 'delete', [ITEM_ID]);
+    expect(apply('Item', 'delete', [ITEM_ID])).toBe(true);
+    expect(apply('Item', 'delete', [ITEM_ID])).toBe(false);
 
     expect(token.delta).toEqual({ _id: TOKEN_ID, items: [{ _id: ITEM_ID, _tombstone: true }] });
     expect(world.actors[0]?.items).toHaveLength(1);
@@ -492,6 +492,26 @@ describe('applyDocumentBroadcast on an unlinked token delta (#395)', () => {
 
     expect(token.delta).toEqual({ _id: TOKEN_ID, items: [{ _id: ITEM_ID, name: 'Longsword' }] });
   });
+
+  it.each(['create', 'update'] as const)(
+    'drops the delta record when a %s restores the inherited document',
+    (action) => {
+      const { world, token, apply } = buildUnlinked();
+      apply('Item', action === 'create' ? 'delete' : 'update', [
+        action === 'create' ? ITEM_ID : { _id: ITEM_ID, name: 'Bent sword' },
+      ]);
+
+      const restore = parseDocumentBroadcast({
+        type: 'Item',
+        action,
+        result: [{ _id: ITEM_ID, name: 'Longsword' }],
+        operation: { parentUuid, restoreDelta: true },
+      });
+
+      expect(restore && applyDocumentBroadcast(world, restore)).toBe(true);
+      expect(token.delta).toEqual({ _id: TOKEN_ID, items: [] });
+    },
+  );
 
   it('copies an inherited document into the delta before updating it', () => {
     const { world, token, apply } = buildUnlinked();
