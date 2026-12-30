@@ -108,6 +108,28 @@ describe('modifyDocument acknowledgement — v14 `{ results }` form', () => {
     expect(combatantRequest.operation.parentUuid).toBe(`Combat.${NEW_COMBAT_ID}`);
   });
 
+  it('preserves the created Combat id and the cause when seeding fails, without replay', async () => {
+    const { client, emit } = buildWriteClient((_event, request) =>
+      request.type === 'Combat'
+        ? {
+            results: [
+              deactivateOldCombat,
+              { type: 'Combat', action: 'create', result: [{ _id: NEW_COMBAT_ID }] },
+            ],
+          }
+        : { type: 'Combatant', action: 'create', error: { message: 'Permission denied' } },
+    );
+
+    await expect(
+      client.startCombat(SCENE_ID, [{ tokenId: TOKEN_ID, sceneId: SCENE_ID }]),
+    ).rejects.toMatchObject({
+      combatId: NEW_COMBAT_ID,
+      message: expect.stringContaining(`Combat ${NEW_COMBAT_ID} was created`),
+      cause: expect.objectContaining({ message: expect.stringContaining('Permission denied') }),
+    });
+    expect(emit).toHaveBeenCalledTimes(2);
+  });
+
   it('returns the primary result regardless of where it sits in `results`', async () => {
     const { client } = buildWriteClient(() => ({
       results: [
