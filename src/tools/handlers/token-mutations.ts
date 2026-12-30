@@ -19,7 +19,19 @@ interface TokenActorRef {
   actorId?: string;
   actorLink?: boolean;
   name?: string;
-  delta?: { effects?: WorldEffect[] };
+  delta?: { _id?: string | null; effects?: DeltaEffect[] } | null;
+}
+
+/** A delta's effect record; a tombstone marks a world-actor effect as removed. */
+type DeltaEffect = WorldEffect & { _tombstone?: boolean };
+
+/**
+ * The effects an unlinked token's actor has: the delta's own records, plus the
+ * world actor's effects that the delta neither overrides nor removes.
+ */
+function mergeDeltaEffects(base: WorldEffect[], delta: DeltaEffect[]): WorldEffect[] {
+  const managed = new Set(delta.map((e) => e._id));
+  return [...delta.filter((e) => !e._tombstone), ...base.filter((e) => !managed.has(e._id))];
 }
 
 /**
@@ -79,8 +91,8 @@ export async function handleMoveToken(
  * `active` defaults to `true` (apply). Mirrors `Actor#toggleStatusEffect`:
  * the effect is matched by its `statuses` array, so re-applying an already
  * present condition (or removing an absent one) is a no-op. Linked actors
- * resolve to `Actor.<id>`; unlinked tokens target their synthetic actor at
- * `Scene.<sid>.Token.<tid>.Actor.<aid>`.
+ * resolve to `Actor.<id>`; unlinked tokens target their delta at
+ * `Scene.<sid>.Token.<tid>.ActorDelta.<did>`.
  */
 export async function handleApplyStatusEffect(
   args: { tokenId: string; statusId: string; active?: boolean; sceneId?: string },
@@ -113,18 +125,22 @@ export async function handleApplyStatusEffect(
     );
   }
 
-  // Linked tokens share the world actor; unlinked tokens own a synthetic actor
-  // (the per-token delta) that must be addressed through the Scene→Token path.
+  // Linked tokens share the world actor; unlinked tokens store their changes in
+  // an ActorDelta addressed through the Scene→Token path. The server looks the
+  // delta up by id, and gives it the token's id when none is stored (#395).
   const linked = token.actorLink === true;
   const parentActorUuid = linked
     ? `Actor.${actorId}`
-    : `Scene.${located.scene._id}.Token.${tokenId}.Actor.${actorId}`;
+    : `Scene.${located.scene._id}.Token.${tokenId}.ActorDelta.${token.delta?._id ?? tokenId}`;
 
   // Find an existing effect carrying this status (matches toggleStatusEffect).
-  const effects: WorldEffect[] = linked
-    ? (foundryClient.getRawActor(actorId)?.effects ?? [])
-    : (token.delta?.effects ?? []);
-  const existing = effects.find((e) => e.statuses?.includes(statusId));
+  const worldEffects = foundryClient.getRawActor(actorId)?.effects ?? [];
+  const effects = linked
+    ? worldEffects
+    : mergeDeltaEffects(worldEffects, token.delta?.effects ?? []);
+  // Only the first match is removed: another one can be a different condition
+  // that includes this status, so it is named in the answer instead.
+  const [existing, ...others] = effects.filter((e) => e.statuses?.includes(statusId));
 
   return withToolError('apply status effect', async () => {
     if (active) {
@@ -157,8 +173,11 @@ export async function handleApplyStatusEffect(
       );
     }
     await foundryClient.deleteActorEffect(parentActorUuid, existing._id);
+    const remaining = others.map((e) => `${e.name} (${e._id})`).join(', ');
     return statusResult(
-      `Removed status effect '${statusId}' (effect ${existing._id}).`,
+      `Removed status effect '${statusId}' (effect ${existing._id}).${
+        remaining ? ` '${statusId}' is still active through ${remaining}.` : ''
+      }`,
       tokenId,
       located.scene,
       statusId,
