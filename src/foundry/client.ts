@@ -522,6 +522,8 @@ export class FoundryClient {
   private readonly transportWarnings: readonly string[];
   /** HTTP client for the REST bridge (dual) or REST server (REST-only); null in Socket.IO mode. */
   private rest: AxiosInstance | null = null;
+  /** Dual mode only. A replacement snapshot needs its own authenticated probe. */
+  private verifiedRestWorld: WorldData | undefined;
   private restBaseUrl: string | undefined;
   /** Outcome of the last REST request in any mode; undefined before the first. */
   private restState: RestState | undefined;
@@ -827,20 +829,34 @@ export class FoundryClient {
   }
 
   /**
-   * Dual mode: checks the bridge once at connect. A failure is logged and
-   * recorded, never thrown: Socket.IO is connected and every tool works
-   * without the bridge, with the derived values labelled as before.
+   * Confirm the optional bridge against this Socket.IO snapshot. A failed
+   * probe leaves the native session usable. A later call can try again.
    */
   private async probeRestAugment(): Promise<void> {
     const rest = this.rest;
-    if (!rest) {
+    const snapshot = this.worldData;
+    if (!rest || !snapshot || !this.isConnected() || this.worldDataStale) {
       return;
     }
     try {
-      await probeRestModule((url) => rest.get(url));
+      const world = await probeRestModule((url) => rest.get(url));
+      if (snapshot !== this.worldData || this.worldDataStale || !this.isConnected()) {
+        return;
+      }
+      const id = snapshot.world?.id;
+      if (typeof id !== 'string' || !id.trim() || world.id !== id) {
+        throw new RestProbeResponseError(
+          'REST /api/world must return data.id matching the Socket.IO world id',
+        );
+      }
+      this.verifiedRestWorld = snapshot;
       this.recordRestSuccess();
       logger.info('Connected to the REST bridge', { url: this.getConnectionReport().rest.baseUrl });
     } catch (error) {
+      if (snapshot !== this.worldData || this.worldDataStale || !this.isConnected()) {
+        return;
+      }
+      this.verifiedRestWorld = undefined;
       this.recordRestFailure(error);
       logger.warn(
         'REST bridge unavailable — continuing on Socket.IO only; derived actor values, ' +
@@ -892,6 +908,7 @@ export class FoundryClient {
     const until = Date.now() + REST_RETRY_AFTER_MS;
     const summary = this.restLastError ?? 'request failed';
     if (state === 'unreachable' || (state === 'server-error' && capability === undefined)) {
+      this.verifiedRestWorld = undefined;
       this.restRetryAfter = until;
       this.restPauseError = summary;
     } else if (state === 'server-error' && capability !== undefined) {
@@ -911,14 +928,27 @@ export class FoundryClient {
     call: (rest: AxiosInstance) => Promise<T>,
   ): Promise<T | undefined> {
     const rest = this.rest;
-    if (!rest || this.restPauseFor(capability) !== undefined) {
+    const snapshot = this.worldData;
+    if (!rest || !snapshot || this.restPauseFor(capability) !== undefined) {
+      return undefined;
+    }
+    if (this.verifiedRestWorld !== snapshot) {
+      await this.probeRestAugment();
+    }
+    if (this.verifiedRestWorld !== snapshot) {
       return undefined;
     }
     try {
       const result = await call(rest);
+      if (this.verifiedRestWorld !== snapshot) {
+        return undefined;
+      }
       this.recordRestSuccess(capability);
       return result;
     } catch (error) {
+      if (this.verifiedRestWorld !== snapshot) {
+        return undefined;
+      }
       this.recordRestFailure(error, capability);
       if (!this.restFailuresLogged.has(capability)) {
         this.restFailuresLogged.add(capability);
@@ -1167,6 +1197,7 @@ export class FoundryClient {
   private onSocketSession = (data: { userId?: string } | null): void => {
     clearTimeout(this.sessionTimer);
     if (!data?.userId) {
+      this.verifiedRestWorld = undefined;
       this._isConnected = false;
       this.sessionUnconfirmed = true;
       this.startRelogin('the server no longer knows this session');
@@ -1250,6 +1281,7 @@ export class FoundryClient {
   }
 
   private onSocketDisconnect = (reason?: unknown): void => {
+    this.verifiedRestWorld = undefined;
     this._isConnected = false;
     this.sessionUnconfirmed = true;
     this.worldDataStale = this.worldData !== null;
@@ -1268,6 +1300,7 @@ export class FoundryClient {
    * client, so this is reachable in-repo).
    */
   private detachSocket(): void {
+    this.verifiedRestWorld = undefined;
     if (!this.socket) {
       return;
     }
@@ -1377,6 +1410,7 @@ export class FoundryClient {
           }
           // Published here rather than after an await, so a broadcast arriving
           // next applies to this snapshot and not to the one it replaces.
+          this.verifiedRestWorld = undefined;
           this.worldData = worldData;
           this.worldDataStale = false;
           logger.info('World data refreshed', {
@@ -2502,7 +2536,11 @@ export class FoundryClient {
 
         // A body the module would never send, or a failure it reported, does
         // not change on a retry.
-        if (error instanceof RestShapeError || error instanceof RestRequestError) {
+        if (
+          error instanceof RestShapeError ||
+          error instanceof RestRequestError ||
+          error instanceof RestProbeResponseError
+        ) {
           throw error;
         }
 
@@ -2531,6 +2569,9 @@ export class FoundryClient {
    * (it holds the key), Foundry otherwise.
    */
   private apiHttp(): AxiosInstance {
+    if (this.mode === 'dual' && this.verifiedRestWorld !== this.worldData) {
+      throw new RestProbeResponseError('REST /api/world has not confirmed the Socket.IO world');
+    }
     return this.rest ?? this.http;
   }
 
