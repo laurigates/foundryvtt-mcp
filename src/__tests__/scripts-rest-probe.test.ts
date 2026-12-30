@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /**
- * `scripts/` is outside the tsc surface (see .claude/rules/scripts-typecheck-gap.md).
- * These tests pin how `scripts/setup-wizard.ts` and `scripts/diagnose-api.ts`
+ * Type-checking `scripts/` does not cover its runtime behaviour (see
+ * .claude/rules/scripts-typecheck-gap.md). These tests pin how `scripts/setup-wizard.ts` and `scripts/diagnose-api.ts`
  * decide that the REST module works (#255): Foundry core serves `/api/status`
  * unauthenticated (#230), so a server without the module answers 200 there
  * and 200 with an HTML page elsewhere. Neither may count as a working module.

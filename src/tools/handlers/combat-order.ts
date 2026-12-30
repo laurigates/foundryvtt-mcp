@@ -13,10 +13,36 @@
  * id so the order is deterministic and stable.
  */
 
+import type { FoundryClient } from '../../foundry/client.js';
 import type { WorldCombat } from '../../foundry/types.js';
 
 /** A single combatant embedded in a `WorldCombat` document. */
 export type WorldCombatant = WorldCombat['combatants'][number];
+
+/**
+ * The name Foundry's combat tracker shows for a combatant (#395).
+ *
+ * A combatant created from a token stores no name of its own; core's
+ * `Combatant#prepareDerivedData` fills it in the browser from the token, then
+ * the actor. The same fallbacks are applied here to the source data.
+ */
+export function getCombatantName(
+  combatant: WorldCombatant,
+  foundryClient: Pick<FoundryClient, 'findToken' | 'getRawActor'>,
+): string {
+  if (combatant.name) {
+    return combatant.name;
+  }
+  const token = combatant.tokenId
+    ? foundryClient.findToken(combatant.tokenId, combatant.sceneId)?.token
+    : undefined;
+  if (typeof token?.name === 'string' && token.name) {
+    return token.name;
+  }
+  const actorId = combatant.actorId ?? token?.actorId;
+  const actor = typeof actorId === 'string' ? foundryClient.getRawActor(actorId) : undefined;
+  return actor?.name || 'Unknown Combatant';
+}
 
 /** Un-rolled / malformed initiative sorts to the very end of the order. */
 function initiativeOf(c: WorldCombatant): number {

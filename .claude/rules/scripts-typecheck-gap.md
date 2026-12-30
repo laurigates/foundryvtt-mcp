@@ -1,52 +1,27 @@
-# `scripts/` Is Outside the Typecheck Surface — Smoke-Run It
+# `scripts/` Is Type-Checked Separately — Still Smoke-Run It
 
-`tsconfig.json` sets `include: ["src/**/*"]`, so **nothing under `scripts/`
-is typechecked**. `bunx tsc --noEmit`, `just qa`, and CI all pass while a
-helper script calls a nonexistent method or reads a property that doesn't
-exist — the failure only appears at **runtime**, when you actually run the
-script.
+`tsconfig.json` includes only `src/**/*`, so `bunx tsc --noEmit` and
+`just check-types` say nothing about `scripts/`. A second project,
+`tsconfig.scripts.json`, covers `scripts/**/*` (#266, #273):
 
-## The cost (real: PR #193)
+- `just check-types-scripts` runs it, and `just qa` includes it;
+- `.github/workflows/test.yml` runs it in the "Type-check scripts" step.
 
-`scripts/test-connection.ts` carried two latent bugs that the build never
-caught because the file isn't in the `tsc` set:
+## What it still misses
 
-| Bug | Why tsc would have caught it | Failed at |
-|-----|------------------------------|-----------|
-| `client.connectWebSocket()` | no such method on `FoundryClient` (it's `connect()`) | runtime → `is not a function` |
-| `config.foundry.useRestModule` | property absent from the config type | runtime → silently `undefined`, drove wrong output |
+- **Runtime behaviour.** Prompts, network calls, exit codes and output are not
+  types. When you edit a script, run it (`bun run <script>` or
+  `bunx tsx scripts/<x>.ts`) before trusting it.
+- **The `.js` scripts** (`smoke-test.js`, `smoke-dotenv.js`, `smoke-pack.js`).
+  `allowJs` includes them, but `checkJs` is off, so their bodies are not checked.
+- **`tests/` and `*.test.ts`.** Neither project includes them; Vitest strips
+  types without checking them.
 
-Both shipped green through `just qa` and CI; only `bun run test-connection`
-surfaced them.
+## Why the second project exists (PR #193)
 
-## The habit
-
-- **When editing anything under `scripts/`, run it** (`bun run <script>` /
-  `bunx tsx scripts/<x>.ts`) before trusting it. The typechecker will not
-  flag method/property typos there.
-- **Don't assume `just qa` covers a script** — it covers `src/` only.
-
-## Durable fix (preferred)
-
-Bring `scripts/` into the typecheck surface so these fail at build, not
-runtime. Either widen the main config or add a dedicated one:
-
-```jsonc
-// tsconfig.scripts.json
-{ "extends": "./tsconfig.json", "include": ["scripts/**/*"] }
-```
-
-```just
-# justfile — wire into qa
-check-types-scripts:
-    bunx tsc --noEmit -p tsconfig.scripts.json
-```
-
-Adding `scripts/` to the checked set will surface any remaining drift there
-in one pass (expect a few fixes the first time) — that is the point.
-
-## When this bites
-
-Any repo whose `tsconfig` `include` is `src/**` while real, runnable code
-lives in `scripts/`, `tools/`, `bin/`, or similar. The same gap applies to
-the linter if its globs are `src`-only.
+`scripts/test-connection.ts` shipped two bugs through a green `just qa` and CI
+while `scripts/` was unchecked: a call to `client.connectWebSocket()`, which does
+not exist (it is `connect()`), and a read of `config.foundry.useRestModule`,
+which is not in the config type and was silently `undefined`. Only
+`bun run test-connection` surfaced them; the second project now catches both
+kinds at check time.

@@ -3,7 +3,7 @@
  */
 
 import type { FoundryClient } from '../../foundry/client.js';
-import { getTurnOrder } from './combat-order.js';
+import { getCombatantName, getTurnOrder } from './combat-order.js';
 import { withToolError } from './utils.js';
 
 export async function handleGetCombatState(
@@ -45,7 +45,7 @@ export async function handleGetCombatState(
           }
         }
 
-        return `${i + 1}. [${init}] **${c.name}**${hpAc}${status}${current}`;
+        return `${i + 1}. [${init}] **${getCombatantName(c, foundryClient)}**${hpAc}${status}${current}`;
       })
       .join('\n');
 

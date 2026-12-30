@@ -16,13 +16,13 @@
 | World summary | PRD-001 | complete | medium |
 | NPC generation | PRD-001 | complete | low |
 | Loot table generation | PRD-001 | complete | low |
-| Rule lookup | PRD-001 | complete | low |
+| Rule lookup | PRD-001 | partial | low |
 | MCP resource endpoints (foundry://) | PRD-001 | complete | medium |
 | Optional REST API diagnostics (logs, health) | PRD-002 | complete | low |
-| Combat management (start/end, advance initiative) | PRD-001 | partial | high |
-| Token manipulation (move, status effects) | PRD-001 | planned | medium |
+| Combat management (start/end, advance initiative) | PRD-001 | complete | high |
+| Token manipulation (move, status effects) | PRD-001 | partial | medium |
 | Scene navigation and switching | PRD-001 | planned | medium |
 | Character sheet editing | PRD-001 | complete | medium |
-| Journal creation and editing | PRD-001 | planned | low |
+| Journal creation and editing | PRD-001 | partial | low |
 | Macro execution | PRD-001 | planned | low |
 | Multi-world support | PRD-001 | planned | low |

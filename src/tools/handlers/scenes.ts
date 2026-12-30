@@ -20,6 +20,14 @@ export async function handleGetSceneInfo(
 
   return withToolError('get scene info', async () => {
     const scene = await foundryClient.getCurrentScene(sceneId);
+    const background = scene.background ?? scene.img;
+    const grid = scene.grid;
+    const backgroundLine = background ? `\n**Background Image:** ${background}` : '';
+    const gridLine = grid
+      ? grid.type === 0
+        ? '\n**Grid:** Gridless'
+        : `\n**Grid:** Type ${grid.type}, ${grid.size} px per cell, ${grid.distance}${grid.units ? ` ${grid.units}` : ''} per cell`
+      : '';
 
     return {
       content: [
@@ -30,10 +38,10 @@ export async function handleGetSceneInfo(
 **ID:** ${scene._id}
 **Active:** ${scene.active ? 'Yes' : 'No'}
 **Navigation:** ${scene.navigation ? 'Enabled' : 'Disabled'}
-**Dimensions:** ${scene.width} x ${scene.height} pixels
+**Dimensions:** ${scene.width} x ${scene.height} pixels${backgroundLine}${gridLine}
 **Padding:** ${scene.padding * 100}%
 **Global Light:** ${scene.globalLight ? 'Enabled' : 'Disabled'}
-**Darkness Level:** ${scene.darkness * 100}%
+**Darkness Level:** ${typeof scene.darkness === 'number' ? `${Math.round(scene.darkness * 100)}%` : 'Unavailable'}
 
 **Description:** ${scene.description || 'No description available.'}`,
         },

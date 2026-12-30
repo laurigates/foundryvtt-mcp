@@ -1,11 +1,12 @@
 import { configDefaults, defineConfig } from 'vitest/config';
+import { resolveTestUrl } from './tests/integration/target.js';
 
 /**
  * The live parity spec is its own project: it reads the shell's FOUNDRY_URL
  * (the harness on :30000), skips itself unless the whole parity environment is
- * set, and needs no global setup. The other specs wait for the test container
- * on :30001 in global-setup.ts, which Vitest runs only for a project with
- * selected files. So
+ * set, and needs no global setup. The other specs wait for the test target
+ * (FOUNDRY_TEST_URL, default the container on :30001) in global-setup.ts, which
+ * Vitest runs only for a project with selected files. So
  *
  *   FOUNDRY_URL=http://localhost:30000 bun run test:integration tests/integration/parity.integration.test.ts
  *
@@ -38,7 +39,8 @@ export default defineConfig({
           name: 'live',
           include: ['tests/integration/**/*.test.ts'],
           exclude: [...configDefaults.exclude, PARITY_SPEC],
-          env: { FOUNDRY_URL: 'http://localhost:30001' },
+          // The server config validates FOUNDRY_URL on import; keep it on the target.
+          env: { FOUNDRY_URL: resolveTestUrl(process.env) },
           globalSetup: ['tests/integration/global-setup.ts'],
         },
       },

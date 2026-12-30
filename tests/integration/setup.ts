@@ -3,9 +3,10 @@
  */
 
 import { FoundryClient, type FoundryClientConfig } from '../../src/foundry/client.js';
+import { resolveTestUrl } from './target.js';
 
 const DEFAULT_CONFIG: FoundryClientConfig = {
-  baseUrl: process.env.FOUNDRY_URL || 'http://localhost:30001',
+  baseUrl: resolveTestUrl(process.env),
   username: process.env.FOUNDRY_USERNAME || 'test-user',
   password: process.env.FOUNDRY_PASSWORD || 'test-password',
   timeout: 15000,

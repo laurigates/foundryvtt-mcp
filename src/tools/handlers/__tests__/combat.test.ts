@@ -37,6 +37,28 @@ function buildCombat(overrides: Partial<WorldCombat> = {}): WorldCombat {
 }
 
 describe('handleGetCombatState', () => {
+  // Source data of a combatant created from a token has no name (#395).
+  it.each([
+    ['the token', { name: 'Goblin 2', actorId: 'a1' }, 'Goblin 2'],
+    ['the actor of an unnamed token', { name: '', actorId: 'a1' }, 'Goblin'],
+    ['a placeholder when the token is gone', null, 'Unknown Combatant'],
+  ])('names an unnamed combatant after %s', async (_source, token, expected) => {
+    const combat = buildCombat({
+      combatants: [buildCombatant({ name: null, tokenId: 't1', sceneId: 's1' })],
+    });
+    const findToken = vi.fn().mockReturnValue(token && { scene: {}, token });
+    const client = {
+      getCombatState: vi.fn().mockReturnValue(combat),
+      getRawActor: vi.fn().mockReturnValue({ name: 'Goblin' }),
+      findToken,
+    } as unknown as FoundryClient;
+
+    const text = getText(await handleGetCombatState({}, client));
+
+    expect(text).toContain(`**${expected}**`);
+    expect(findToken).toHaveBeenCalledWith('t1', 's1');
+  });
+
   it('returns "No active combat encounter." when no combat exists', async () => {
     const client = {
       getCombatState: vi.fn().mockReturnValue(null),

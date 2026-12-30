@@ -32,10 +32,12 @@ import {
 import { config } from './config/index.js';
 import { DiagnosticsClient } from './diagnostics/client.js';
 import { FoundryClient, type FoundryClientConfig } from './foundry/client.js';
+import { onFirstTrigger } from './shutdown.js';
 import type { ToolAvailability } from './tools/index.js';
 import {
-  checkToolAvailability,
-  getAllResources,
+  assertResourceAvailable,
+  assertToolAvailable,
+  getAvailableResources,
   getAvailableTools,
   routeResourceRequest,
   routeToolRequest,
@@ -132,10 +134,12 @@ class FoundryMCPServer {
 
     // List available resources
     this.server.setRequestHandler(ListResourcesRequestSchema, async () => {
-      logger.info('Listing available resources');
-      return {
-        resources: getAllResources(),
-      };
+      const availableResources = getAvailableResources(this.toolAvailability.transport);
+      logger.info('Listing available resources', {
+        transport: this.toolAvailability.transport,
+        count: availableResources.length,
+      });
+      return { resources: availableResources };
     });
 
     // Handle tool calls
@@ -144,13 +148,9 @@ class FoundryMCPServer {
       logger.info('Executing tool', { name, args });
 
       try {
-        // Discovery and execution share the availability rules. A blocked tool
-        // names the actual reason; a name absent from the table falls through
-        // to the router, which reports its own "Unknown tool" error.
-        const gate = checkToolAvailability(name, this.toolAvailability);
-        if (gate.status === 'blocked') {
-          throw new McpError(ErrorCode.InvalidRequest, gate.reason);
-        }
+        // Discovery and execution share the availability rules: a tool that is
+        // not listed cannot be called either.
+        assertToolAvailable(name, this.toolAvailability);
 
         return (await routeToolRequest(
           name,
@@ -179,6 +179,7 @@ class FoundryMCPServer {
       logger.info('Reading resource', { uri });
 
       try {
+        assertResourceAvailable(uri, this.toolAvailability.transport);
         return await routeResourceRequest(uri, this.foundryClient, this.diagnosticsClient);
       } catch (error) {
         logger.error('Resource read failed:', error);
@@ -243,17 +244,21 @@ async function main(): Promise<void> {
   process.stderr.write('🎲 FoundryVTT MCP Server starting...\n');
 
   // Handle graceful shutdown
-  process.on('SIGINT', async () => {
-    logger.info('Received SIGINT, shutting down gracefully...');
+  const shutdownAndExit = onFirstTrigger(async (reason) => {
+    logger.info(`${reason}, shutting down gracefully...`);
     await server.shutdown();
     process.exit(0);
   });
 
-  process.on('SIGTERM', async () => {
-    logger.info('Received SIGTERM, shutting down gracefully...');
-    await server.shutdown();
-    process.exit(0);
-  });
+  process.on('SIGINT', () => shutdownAndExit('Received SIGINT'));
+  process.on('SIGTERM', () => shutdownAndExit('Received SIGTERM'));
+
+  // The MCP stdio transport ends a session by closing the server's stdin (#317).
+  // StdioServerTransport does not watch for it, and an open Socket.IO connection
+  // keeps the process alive. Stdin is only read once the transport is connected,
+  // so a close during startup is acted on right after it.
+  process.stdin.once('end', () => shutdownAndExit('Stdin closed'));
+  process.stdin.once('close', () => shutdownAndExit('Stdin closed'));
 
   process.on('uncaughtException', (error) => {
     logger.error('Uncaught exception:', error);

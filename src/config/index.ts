@@ -10,10 +10,14 @@
 
 import { z } from 'zod';
 
-/** An integer setting whose validation messages name its environment variable. */
-function integerFromEnv(name: string) {
-  const error = `${name} must be an integer`;
-  return z.number({ error }).int({ error });
+/**
+ * An integer setting with a lower bound, whose validation messages name its
+ * environment variable. Without the bound an unusable value such as a
+ * negative timeout loads silently and surfaces far from its cause (#319).
+ */
+function integerFromEnv(name: string, minimum: number) {
+  const error = `${name} must be an integer of at least ${minimum}`;
+  return z.number({ error }).int({ error }).min(minimum, { error });
 }
 
 /**
@@ -94,21 +98,17 @@ const ConfigSchema = z.object({
     password: z.string().optional(),
     userId: z.string().optional(),
     socketPath: z.string().default('/socket.io/'),
-    timeout: integerFromEnv('FOUNDRY_TIMEOUT').default(10000),
-    retryAttempts: integerFromEnv('FOUNDRY_RETRY_ATTEMPTS').default(3),
-    retryDelay: integerFromEnv('FOUNDRY_RETRY_DELAY').default(1000),
+    timeout: integerFromEnv('FOUNDRY_TIMEOUT', 1).default(10000),
+    retryAttempts: integerFromEnv('FOUNDRY_RETRY_ATTEMPTS', 0).default(3),
+    retryDelay: integerFromEnv('FOUNDRY_RETRY_DELAY', 1).default(1000),
     writeEnabled: z.boolean().default(false),
   }),
 
   cache: z.object({
     enabled: z.boolean().default(true),
-    ttlSeconds: integerFromEnv('CACHE_TTL_SECONDS').default(300), // 5 minutes
+    ttlSeconds: integerFromEnv('CACHE_TTL_SECONDS', 1).default(300), // 5 minutes
     // A bound below 1 lets CacheService.set() insert past it (#267).
-    maxSize: z
-      .number({ error: 'CACHE_MAX_SIZE must be an integer of at least 1' })
-      .int({ error: 'CACHE_MAX_SIZE must be an integer of at least 1' })
-      .min(1, { error: 'CACHE_MAX_SIZE must be an integer of at least 1' })
-      .default(1000),
+    maxSize: integerFromEnv('CACHE_MAX_SIZE', 1).default(1000),
   }),
 });
 

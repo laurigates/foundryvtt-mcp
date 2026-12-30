@@ -55,7 +55,7 @@ HTTP join requests use the full URL, while Socket.IO uses the URL's origin plus 
 
 ## World data and refresh behavior
 
-Socket.IO loads a world snapshot when connecting. Document change broadcasts update the cache while connected. When the connection has dropped, changes that occurred during the gap are not replayed; use `refresh_world_data` after reconnection. Changes to synthetic/unlinked token actors can also require an explicit refresh.
+Socket.IO loads a world snapshot when connecting. Document change broadcasts update the cache while connected. After a dropped connection the server checks that Foundry still knows its session, logs in again if a restart removed it, and then reloads the snapshot. `get_health_status` shows the state in between; run `refresh_world_data` if the snapshot is still marked stale.
 
 ## Permissions and security
 

@@ -1,225 +1,124 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ConnectionReport, FoundryClient } from '../../foundry/client.js';
+import { DiagnosticSystem } from '../diagnostics.js';
 
-vi.mock('../logger.js', () => ({
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-vi.mock('../../config/index.js', () => ({
-  config: { logLevel: 'info', foundry: { apiKey: 'test-api-key' } },
-}));
-
-const { DiagnosticSystem } = await import('../diagnostics.js');
-const { FoundryClient } = await import('../../foundry/client.js');
-
-/** A real REST-mode FoundryClient whose `get` is replaced; no request leaves the process. */
-function clientWithGet(get: (url: string) => Promise<{ status: number; data: unknown }>) {
-  const client = new FoundryClient({
-    baseUrl: 'http://localhost:30000',
-    apiKey: 'test-api-key',
-  });
-  vi.spyOn(client, 'get').mockImplementation(get as typeof client.get);
-  return client;
+function diagnose(report: ConnectionReport, stale = false, unreadableAnswer?: string) {
+  const client = {
+    isWorldDataStale: () => stale,
+    getConnectionReport: () => report,
+    checkUnansweredRest: vi.fn(),
+    connect: vi.fn(),
+    testConnection: vi.fn(),
+  };
+  const system = new DiagnosticSystem(client as unknown as FoundryClient);
+  return system.diagnoseConnections(unreadableAnswer).then((findings) => ({ findings, client }));
 }
 
-/** `testRestApiAvailability` is private; reach it reflectively. */
-function probe(system: InstanceType<typeof DiagnosticSystem>): Promise<boolean> {
-  const fn = Reflect.get(system, 'testRestApiAvailability') as () => Promise<boolean>;
-  return fn.call(system);
+function dual(rest: Partial<ConnectionReport['rest']>, connected = true): ConnectionReport {
+  return {
+    mode: 'dual',
+    socket: { used: true, connected },
+    rest: { configured: true, baseUrl: 'http://bridge:3030', ...rest },
+  };
 }
 
-describe('DiagnosticSystem.testRestApiAvailability (#230)', () => {
-  it('is true when /api/world answers with the module envelope', async () => {
-    const client = clientWithGet(async () => ({
-      status: 200,
-      data: { success: true, data: { id: 'w', title: 'World' } },
-    }));
-    await expect(probe(new DiagnosticSystem(client))).resolves.toBe(true);
-    expect(client.get).toHaveBeenCalledWith('/api/world');
-    expect(client.get).not.toHaveBeenCalledWith('/api/status');
-  });
-
-  it('is false when /api/world answers 200 with HTML (no REST module)', async () => {
-    const client = clientWithGet(async () => ({ status: 200, data: '<html></html>' }));
-    await expect(probe(new DiagnosticSystem(client))).resolves.toBe(false);
-  });
-
-  it('is false when the key is rejected', async () => {
-    const client = clientWithGet(async () => {
-      throw Object.assign(new Error('Request failed with status code 401'), {
-        response: { status: 401 },
-      });
-    });
-    await expect(probe(new DiagnosticSystem(client))).resolves.toBe(false);
-  });
-
-  it('is false when /api/world answers 200 with a null body', async () => {
-    // Guards against a probe that only checks "some 2xx came back".
-    const client = clientWithGet(async () => ({ status: 200, data: null }));
-    await expect(probe(new DiagnosticSystem(client))).resolves.toBe(false);
-  });
+const socketOnly = (connected: boolean): ConnectionReport => ({
+  mode: 'socket',
+  socket: { used: true, connected },
+  rest: { configured: false },
 });
 
-type AuthResult = { valid: boolean; error?: string };
-
-/** `testAuthentication` is private; reach it reflectively. */
-function authenticate(system: InstanceType<typeof DiagnosticSystem>): Promise<AuthResult> {
-  const fn = Reflect.get(system, 'testAuthentication') as () => Promise<AuthResult>;
-  return fn.call(system);
-}
-
-describe('DiagnosticSystem.testAuthentication, REST mode (#230)', () => {
-  it('is valid when /api/world answers with the module envelope', async () => {
-    const client = clientWithGet(async () => ({
-      status: 200,
-      data: { success: true, data: { id: 'w', title: 'World' } },
-    }));
-    await expect(authenticate(new DiagnosticSystem(client))).resolves.toEqual({ valid: true });
-    expect(client.get).toHaveBeenCalledWith('/api/world');
+describe('DiagnosticSystem.diagnoseConnections', () => {
+  it.each([
+    ['Socket.IO mode', socketOnly(true)],
+    ['dual mode', dual({ state: 'ok', reachable: true })],
+    ['dual mode before the first bridge request', dual({})],
+  ])('finds nothing in a healthy %s', async (_name, report) => {
+    expect((await diagnose(report)).findings).toEqual([]);
   });
 
-  it('is not valid when /api/world answers 200 with HTML (no REST module)', async () => {
-    const client = clientWithGet(async () => ({ status: 200, data: '<html></html>' }));
-    const result = await authenticate(new DiagnosticSystem(client));
-    expect(result.valid).toBe(false);
-    expect(result.error).toMatch(/did not answer \/api\/world with JSON/);
+  it('never logs in again, which would replace the live socket', async () => {
+    const { client } = await diagnose(dual({ state: 'ok' }));
+    expect(client.connect).not.toHaveBeenCalled();
+    expect(client.testConnection).not.toHaveBeenCalled();
   });
 
-  it('is not valid and names the key when /api/world answers 401', async () => {
-    const client = clientWithGet(async () => {
-      throw Object.assign(new Error('Request failed with status code 401'), {
-        response: { status: 401 },
-      });
-    });
-    const result = await authenticate(new DiagnosticSystem(client));
-    expect(result.valid).toBe(false);
-    expect(result.error).toMatch(/FOUNDRY_API_KEY was rejected.*HTTP 401/);
-  });
-});
-
-/**
- * A REST-mode client whose transport answers /api/world with `status`, so
- * `testConnection()` rejects through the real `connect()` → `probeRestModule`.
- */
-function clientRejectingConnect(status: number) {
-  const client = new FoundryClient({ baseUrl: 'http://localhost:30000', apiKey: 'test-api-key' });
-  const http = Reflect.get(client, 'rest') as { get: (url: string) => Promise<unknown> };
-  vi.spyOn(http, 'get').mockRejectedValue(
-    Object.assign(new Error(`Request failed with status code ${status}`), {
-      response: { status },
-    }),
-  );
-  return client;
-}
-
-describe('DiagnosticSystem.diagnoseFeatureProblem, rejected API key (#301)', () => {
-  it.each([401, 403])('keeps the rejection cause for HTTP %i (#288)', async (status) => {
-    const result = await new DiagnosticSystem(
-      clientRejectingConnect(status),
-    ).diagnoseFeatureProblem('actors');
-    expect(result.explanation).toMatch(new RegExp(`FOUNDRY_API_KEY was rejected.*HTTP ${status}`));
+  it('asks why a bridge request went unanswered before reading the report', async () => {
+    const { client } = await diagnose(dual({ state: 'ok' }));
+    expect(client.checkUnansweredRest).toHaveBeenCalled();
   });
 
-  it('reports an API-key authentication failure, not an unexpected error', async () => {
-    const result = await new DiagnosticSystem(clientRejectingConnect(401)).diagnoseFeatureProblem(
-      'actors',
+  it('reports a dropped socket and the stale snapshot it leaves', async () => {
+    const { findings } = await diagnose(socketOnly(false), true);
+    expect(findings.map(({ area, severity }) => [area, severity])).toEqual([
+      ['Socket.IO', 'error'],
+      ['World data', 'warning'],
+    ]);
+  });
+
+  it('reports Socket.IO and the bridge separately in dual mode (#329)', async () => {
+    const { findings } = await diagnose(
+      dual({ state: 'unreachable', lastError: 'connect ECONNREFUSED' }, false),
     );
-    expect(result.explanation).toMatch(/^Authentication failed using API key/);
-    expect(result.explanation).not.toMatch(/unexpected error/);
-    expect(result.suggestions).toMatch(/Check API key/);
-    expect(result.suggestions).toMatch(/module is enabled, the bridge server is running/);
-    expect(result.suggestions).not.toMatch(/Restart services/);
-    expect(result.documentationUrl).toMatch(/#authentication-issues$/);
+    expect(findings.map((finding) => finding.area)).toEqual(['Socket.IO', 'REST bridge']);
+    expect(findings[1]?.problem).toContain('connect ECONNREFUSED');
   });
 
-  it('still uses the generic diagnostic when the module is missing (HTTP 404)', async () => {
-    const result = await new DiagnosticSystem(clientRejectingConnect(404)).diagnoseFeatureProblem(
-      'actors',
+  it('reports a rejected key as an authentication failure, not as offline (#318)', async () => {
+    const { findings } = await diagnose(
+      dual({ state: 'rejected', reachable: true, keyRejected: true, lastError: 'HTTP 401' }),
     );
-    expect(result.explanation).toMatch(/unexpected error.*did not answer \/api\/world with JSON/);
-  });
-});
-
-/** `testDiceRolling` is private; reach it reflectively. */
-function rollCheck(system: InstanceType<typeof DiagnosticSystem>): Promise<boolean> {
-  const fn = Reflect.get(system, 'testDiceRolling') as () => Promise<boolean>;
-  return fn.call(system);
-}
-
-/** A REST-mode client whose `rollDice` answers with the given source. */
-function clientRolling(source: 'server' | 'local') {
-  const client = new FoundryClient({ baseUrl: 'http://localhost:30000', apiKey: 'test-api-key' });
-  vi.spyOn(client, 'rollDice').mockResolvedValue({
-    formula: '1d20',
-    total: 11,
-    breakdown: '1d20: [11]',
-    timestamp: new Date().toISOString(),
-    source,
-  });
-  return client;
-}
-
-describe('DiagnosticSystem.testDiceRolling, REST mode (#265)', () => {
-  it('passes on a server roll', async () => {
-    await expect(rollCheck(new DiagnosticSystem(clientRolling('server')))).resolves.toBe(true);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.problem).toBe('Authentication failed: HTTP 401');
+    expect(findings[0]?.suggestions.join(' ')).toContain('FOUNDRY_API_KEY');
+    expect(findings[0]?.documentationUrl).toMatch(/#authentication-issues$/);
   });
 
-  it('fails on a local fallback roll', async () => {
-    await expect(rollCheck(new DiagnosticSystem(clientRolling('local')))).resolves.toBe(false);
-  });
-});
-
-describe('DiagnosticSystem.testDiceRolling, Socket.IO mode (#265)', () => {
-  it('passes on a local roll, which is the only kind this mode makes', async () => {
-    const { config } = await import('../../config/index.js');
-    const saved = config.foundry.apiKey;
-    Reflect.deleteProperty(config.foundry, 'apiKey');
-    try {
-      await expect(rollCheck(new DiagnosticSystem(clientRolling('local')))).resolves.toBe(true);
-    } finally {
-      Reflect.set(config.foundry, 'apiKey', saved);
-    }
-  });
-});
-
-/** Every install hint names the real module repo, the bridge URL variable, and no install source that does not exist (#327). */
-describe('DiagnosticSystem REST bridge install hints (#327)', () => {
-  const MODULE_REPO = 'https://github.com/laurigates/foundryvtt-local-rest-api';
-  const MANIFEST_URL = `${MODULE_REPO}/releases/latest/download/module.json`;
-  const system = new DiagnosticSystem(clientRejectingConnect(404));
-
-  it('points the feature diagnostic at the module repo and FOUNDRY_REST_URL', () => {
-    const create = Reflect.get(system, 'createRestApiDiagnostic') as (feature: string) => {
-      explanation: string;
-      suggestions: string;
-      documentationUrl?: string;
-    };
-    const result = create.call(system, 'compendium');
-    expect(result.explanation).toMatch(/REST bridge/);
-    expect(result.suggestions).toContain(MODULE_REPO);
-    expect(result.suggestions).toContain('FOUNDRY_REST_URL');
-    expect(result.suggestions).toContain(MANIFEST_URL);
-    expect(result.suggestions).not.toMatch(/no published release|install from a checkout/);
-    expect(result.suggestions).not.toMatch(/module browser/);
-    expect(result.documentationUrl).toMatch(/configuration\.md#optional-rest-bridge-augment$/);
+  it.each([
+    ['no-foundry-answer', /Gamemaster logged in through a browser/],
+    ['server-error', /Gamemaster logged in through a browser/],
+    ['rejected', /same release/],
+    ['invalid-response', /points at the bridge server, not at Foundry/],
+  ] as const)('suggests a fix for the bridge state %s', async (state, suggestion) => {
+    const { findings } = await diagnose(dual({ state, reachable: true }));
+    expect(findings[0]?.suggestions.join(' ')).toMatch(suggestion);
+    expect(findings[0]?.documentationUrl).toMatch(/#optional-rest-bridge-augment$/);
   });
 
-  it('points the health report hint at the module repo and FOUNDRY_REST_URL', () => {
-    const output = system.formatHealthReport({
-      connectivity: { status: 'limited', emoji: '⚠️', details: 'limited' },
-      authentication: { method: 'credentials', status: 'valid', emoji: '✅' },
-      features: {
-        diceRolling: true,
-        actorSearch: true,
-        itemSearch: true,
-        sceneData: true,
-        diagnostics: false,
-      },
-      restApiAvailable: false,
-      websocketAvailable: true,
-    });
-    expect(output).toContain(MODULE_REPO);
-    expect(output).toContain('FOUNDRY_REST_URL');
-    expect(output).toContain(MANIFEST_URL);
-    expect(output).not.toMatch(/no published release/);
-    expect(output).not.toMatch(/Install the "Foundry Local REST API" module/);
+  const actorPause = {
+    scope: 'actor-derived',
+    error: 'HTTP 500: Failed to communicate with FoundryVTT server',
+    retryInSeconds: 25,
+  } as const;
+
+  it('reports a paused capability although the last request succeeded', async () => {
+    const { findings } = await diagnose(dual({ state: 'ok', paused: [actorPause] }));
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.problem).toContain('actor-derived for 25 s (HTTP 500');
+  });
+
+  it('does not repeat a pause of the whole bridge next to its cause', async () => {
+    const pause = { scope: 'bridge', error: 'connect ECONNREFUSED', retryInSeconds: 30 } as const;
+    const { findings } = await diagnose(dual({ state: 'unreachable', paused: [pause] }));
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.problem).toContain('does not answer');
+  });
+
+  it('reports an answer that only its caller found unreadable', async () => {
+    const { findings } = await diagnose(dual({ state: 'ok' }), false, 'summary: Required');
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.problem).toMatch(/cannot read: summary: Required/);
+  });
+
+  it('is an error in REST-only mode, where nothing works without the bridge', async () => {
+    const report = {
+      mode: 'rest',
+      socket: { used: false, connected: false },
+      rest: { configured: true, state: 'unreachable' },
+    } satisfies ConnectionReport;
+    const { findings } = await diagnose(report);
+    expect(findings.map(({ area, severity }) => [area, severity])).toEqual([
+      ['REST bridge', 'error'],
+    ]);
   });
 });

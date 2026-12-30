@@ -31,6 +31,8 @@ pids/
 # Coverage directory used by tools like istanbul
 coverage/
 *.lcov
+reports/mutation/
+.stryker-tmp/
 
 # nyc test coverage
 .nyc_output
@@ -82,7 +84,9 @@ tmp/
 temp/
 
 # Editor directories and files
-.vscode/
+**/.vscode/*
+!/.vscode/settings.json
+!/.vscode/extensions.json
 .idea/
 
 # Claude local settings (user-specific)
@@ -116,3 +120,7 @@ test-results/
 playwright-report/
 .env.integration
 tests/integration/logs/
+
+# Claude Code runtime state (managed by /configure:gitignore)
+/worktrees/
+.claude/scheduled_tasks.lock

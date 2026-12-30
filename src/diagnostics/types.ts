@@ -104,7 +104,7 @@ export interface LogInfo {
   recentErrors: number;
   /** Number of recent warning entries */
   recentWarnings: number;
-  /** Error rate as a percentage */
+  /** Share of buffered entries that are errors, as a fraction from 0 to 1 (not a percentage) */
   errorRate: number;
 }
 
@@ -120,7 +120,7 @@ export interface LogInfo {
  *   users: { total: 5, active: 3, gm: 1 },
  *   modules: { total: 50, active: 35 },
  *   performance: { connectedClients: 3 },
- *   logs: { bufferSize: 500, recentErrors: 2, recentWarnings: 5, errorRate: 0.1 },
+ *   logs: { bufferSize: 500, recentErrors: 2, recentWarnings: 5, errorRate: 0.004 },
  *   status: 'healthy'
  * };
  * ```

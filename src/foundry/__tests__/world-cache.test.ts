@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { worldSceneToFoundry } from '../scene-metadata.js';
 import type { WorldData } from '../types.js';
 import {
   applyDocumentBroadcast,
@@ -7,6 +8,7 @@ import {
   parseDocumentBroadcast,
   parseUserActivity,
 } from '../world-cache.js';
+import { searchWorldDocuments } from '../world-search.js';
 
 const ACTOR_ID = 'aaaaaaaaaaaaaaaa';
 const ITEM_ID = 'bbbbbbbbbbbbbbbb';
@@ -14,6 +16,8 @@ const JOURNAL_ID = 'cccccccccccccccc';
 const SCENE_ID = 'dddddddddddddddd';
 const TOKEN_ID = 'eeeeeeeeeeeeeeee';
 const COMBAT_ID = 'ffffffffffffffff';
+const NOTE_ID = '8888888888888888';
+const LEVEL_ID = '9999999999999999';
 
 /** Minimal WorldData with just the collections the tests touch. */
 const buildWorldData = (): WorldData =>
@@ -144,6 +148,77 @@ describe('applyDocumentBroadcast — top-level documents', () => {
     expect(hp.max).toBe(40);
   });
 
+  it('keeps null as a value and deletes only `-=` keys', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(world, {
+      type: 'Combat',
+      action: 'update',
+      result: [{ _id: COMBAT_ID, turn: null, '-=round': null }],
+    });
+    expect(world.combats[0].turn).toBeNull();
+    expect(world.combats[0]).not.toHaveProperty('round');
+  });
+
+  it('applies the operators v14 sends for a deletion and a replacement', () => {
+    const world = buildWorldData();
+    const update = (system: Record<string, unknown>) =>
+      applyDocumentBroadcast(world, {
+        type: 'Actor',
+        action: 'update',
+        result: [{ _id: ACTOR_ID, system }],
+      });
+    update({ activities: { abc: { type: 'damage' }, def: { type: 'heal', uses: 1 } } });
+
+    update({
+      activities: {
+        abc: { __$OPERATOR$__: 'ForcedDeletion' },
+        def: { __$OPERATOR$__: 'ForcedReplacement', value: { type: 'save' } },
+      },
+    });
+
+    expect(world.actors[0].system.activities).toEqual({ def: { type: 'save' } });
+  });
+
+  it('follows flattened paths instead of storing them as field names', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(world, {
+      type: 'Actor',
+      action: 'update',
+      result: [{ _id: ACTOR_ID, 'system.attributes.hp.value': 5, 'system.details.cr': 2 }],
+    });
+    expect(world.actors[0].system).toEqual({
+      attributes: { hp: { value: 5, max: 40 } },
+      details: { cr: 2 },
+    });
+  });
+
+  it('does not pollute Object.prototype through a flattened path', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(world, {
+      type: 'Actor',
+      action: 'update',
+      result: [{ _id: ACTOR_ID, '__proto__.polluted': 1, 'system.__proto__.polluted': 1 }],
+    });
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('applies a page edit to its journal entry', () => {
+    const world = buildWorldData();
+    applyDocumentBroadcast(
+      world,
+      broadcast({
+        result: [{ _id: JOURNAL_ID, name: 'Recap', pages: [{ _id: 'p1', name: 'A' }] }],
+      }),
+    );
+    applyDocumentBroadcast(world, {
+      type: 'JournalEntryPage',
+      action: 'update',
+      result: [{ _id: 'p1', name: 'B' }],
+      parentUuid: `JournalEntry.${JOURNAL_ID}`,
+    });
+    expect(world.journal[0].pages?.[0]?.name).toBe('B');
+  });
+
   it('ignores an update for a document not in the cache', () => {
     const world = buildWorldData();
     expect(
@@ -260,6 +335,85 @@ describe('applyDocumentBroadcast — embedded documents', () => {
     expect(world.scenes[0].tokens?.[0]).toMatchObject({ x: 500, y: 750 });
   });
 
+  it('makes created, edited and deleted map notes visible to world search', () => {
+    const world = buildWorldData();
+    const noteBroadcast = (over: Partial<DocumentBroadcast>): DocumentBroadcast =>
+      broadcast({ type: 'Note', parentUuid: `Scene.${SCENE_ID}`, ...over });
+    const found = (query: string): boolean =>
+      JSON.stringify(searchWorldDocuments(world, query)).includes(SCENE_ID);
+
+    applyDocumentBroadcast(
+      world,
+      noteBroadcast({ action: 'create', result: [{ _id: NOTE_ID, text: 'Hidden crypt' }] }),
+    );
+    expect(found('crypt')).toBe(true);
+
+    applyDocumentBroadcast(
+      world,
+      noteBroadcast({ action: 'update', result: [{ _id: NOTE_ID, text: 'Smuggler cave' }] }),
+    );
+    expect(found('crypt')).toBe(false);
+    expect(found('smuggler')).toBe(true);
+
+    applyDocumentBroadcast(world, noteBroadcast({ action: 'delete', result: [NOTE_ID] }));
+    expect(found('smuggler')).toBe(false);
+  });
+
+  describe('scene levels (v14)', () => {
+    const levelBroadcast = (over: Partial<DocumentBroadcast>): DocumentBroadcast =>
+      broadcast({ type: 'Level', parentUuid: `Scene.${SCENE_ID}`, ...over });
+
+    const buildLeveledWorld = (): WorldData => {
+      const world = buildWorldData();
+      world.scenes[0].initialLevel = LEVEL_ID;
+      world.scenes[0].levels = [
+        { _id: LEVEL_ID, name: 'Ground', background: { src: 'maps/old.webp', tint: '#ffffff' } },
+      ];
+      return world;
+    };
+
+    it('reports the new background after a level update', () => {
+      const world = buildLeveledWorld();
+      const applied = applyDocumentBroadcast(
+        world,
+        levelBroadcast({
+          action: 'update',
+          result: [{ _id: LEVEL_ID, background: { src: 'maps/new.webp' } }],
+        }),
+      );
+      expect(applied).toBe(true);
+      expect(worldSceneToFoundry(world.scenes[0]).background).toBe('maps/new.webp');
+      expect(world.scenes[0].levels?.[0]).toMatchObject({
+        name: 'Ground',
+        background: { tint: '#ffffff' },
+      });
+    });
+
+    it('adds a created level, materializing an absent levels array', () => {
+      const world = buildWorldData();
+      const applied = applyDocumentBroadcast(
+        world,
+        levelBroadcast({
+          action: 'create',
+          result: [{ _id: LEVEL_ID, background: { src: 'maps/first.webp' } }],
+        }),
+      );
+      expect(applied).toBe(true);
+      expect(worldSceneToFoundry(world.scenes[0]).background).toBe('maps/first.webp');
+    });
+
+    it('removes a deleted level', () => {
+      const world = buildLeveledWorld();
+      const applied = applyDocumentBroadcast(
+        world,
+        levelBroadcast({ action: 'delete', result: [LEVEL_ID] }),
+      );
+      expect(applied).toBe(true);
+      expect(world.scenes[0].levels).toEqual([]);
+      expect(worldSceneToFoundry(world.scenes[0]).background).toBeUndefined();
+    });
+  });
+
   it('adds a combatant to its parent combat', () => {
     const world = buildWorldData();
     applyDocumentBroadcast(world, {
@@ -283,7 +437,7 @@ describe('applyDocumentBroadcast — embedded documents', () => {
     ).toBe(false);
   });
 
-  it('ignores synthetic token-actor UUIDs, which are not cached documents', () => {
+  it('ignores the synthetic token-actor UUID form, which the server never sends', () => {
     const world = buildWorldData();
     expect(
       applyDocumentBroadcast(world, {
@@ -293,6 +447,114 @@ describe('applyDocumentBroadcast — embedded documents', () => {
         parentUuid: `Scene.${SCENE_ID}.Token.${TOKEN_ID}.Actor.${ACTOR_ID}`,
       }),
     ).toBe(false);
+  });
+});
+
+describe('applyDocumentBroadcast on an unlinked token delta (#395)', () => {
+  const EFFECT_ID = 'effect0000000000';
+  const parentUuid = `Scene.${SCENE_ID}.Token.${TOKEN_ID}.ActorDelta.${TOKEN_ID}`;
+
+  /** World whose token is an unlinked copy of the actor, with no delta stored. */
+  const buildUnlinked = () => {
+    const world = buildWorldData();
+    const token = world.scenes[0]?.tokens?.[0] as Record<string, unknown>;
+    token.actorId = ACTOR_ID;
+    const apply = (type: string, action: DocumentBroadcast['action'], result: unknown[]) =>
+      applyDocumentBroadcast(world, { type, action, result, parentUuid });
+    return { world, token, apply };
+  };
+
+  it('creates the delta with the first effect and removes the effect again', () => {
+    const { token, apply } = buildUnlinked();
+    const effect = { _id: EFFECT_ID, statuses: ['prone'] };
+
+    expect(apply('ActiveEffect', 'create', [effect])).toBe(true);
+    expect(token.delta).toEqual({ _id: TOKEN_ID, effects: [effect] });
+    expect(apply('ActiveEffect', 'delete', [EFFECT_ID])).toBe(true);
+    expect(token.delta).toEqual({ _id: TOKEN_ID, effects: [] });
+  });
+
+  it('leaves a tombstone for an inherited document, once, and not on the world actor', () => {
+    const { world, token, apply } = buildUnlinked();
+
+    expect(apply('Item', 'delete', [ITEM_ID])).toBe(true);
+    expect(apply('Item', 'delete', [ITEM_ID])).toBe(false);
+
+    expect(token.delta).toEqual({ _id: TOKEN_ID, items: [{ _id: ITEM_ID, _tombstone: true }] });
+    expect(world.actors[0]?.items).toHaveLength(1);
+  });
+
+  it('replaces a tombstone when the document is created again', () => {
+    const { token, apply } = buildUnlinked();
+
+    apply('Item', 'delete', [ITEM_ID]);
+    apply('Item', 'create', [{ _id: ITEM_ID, name: 'Longsword' }]);
+
+    expect(token.delta).toEqual({ _id: TOKEN_ID, items: [{ _id: ITEM_ID, name: 'Longsword' }] });
+  });
+
+  it.each(['create', 'update'] as const)(
+    'drops the delta record when a %s restores the inherited document',
+    (action) => {
+      const { world, token, apply } = buildUnlinked();
+      apply('Item', action === 'create' ? 'delete' : 'update', [
+        action === 'create' ? ITEM_ID : { _id: ITEM_ID, name: 'Bent sword' },
+      ]);
+
+      const restore = parseDocumentBroadcast({
+        type: 'Item',
+        action,
+        result: [{ _id: ITEM_ID, name: 'Longsword' }],
+        operation: { parentUuid, restoreDelta: true },
+      });
+
+      expect(restore && applyDocumentBroadcast(world, restore)).toBe(true);
+      expect(token.delta).toEqual({ _id: TOKEN_ID, items: [] });
+    },
+  );
+
+  it('clears the cached delta when the token is reset to its world actor', () => {
+    const { world, token, apply } = buildUnlinked();
+    apply('ActiveEffect', 'create', [{ _id: EFFECT_ID, statuses: ['prone'] }]);
+    const reset = (tokenId: string) =>
+      applyDocumentBroadcast(world, {
+        type: 'ActorDelta',
+        action: 'delete',
+        result: [TOKEN_ID],
+        parentUuid: `Scene.${SCENE_ID}.Token.${tokenId}`,
+      });
+
+    expect(reset('missing000000000')).toBe(false);
+    expect(token.delta).toBeDefined();
+    expect(reset(TOKEN_ID)).toBe(true);
+    expect(token.delta).toBeUndefined();
+    expect(reset(TOKEN_ID)).toBe(false);
+  });
+
+  it('copies an inherited document into the delta before updating it', () => {
+    const { world, token, apply } = buildUnlinked();
+
+    apply('Item', 'update', [{ _id: ITEM_ID, name: 'Bent sword' }]);
+
+    expect(token.delta).toMatchObject({
+      items: [{ _id: ITEM_ID, name: 'Bent sword', type: 'weapon' }],
+    });
+    expect(world.actors[0]?.items?.[0]?.name).toBe('Longsword');
+  });
+
+  it('ignores an unknown token and an unmodelled document type', () => {
+    const { world, token, apply } = buildUnlinked();
+
+    expect(apply('Unknown', 'create', [{ _id: EFFECT_ID }])).toBe(false);
+    expect(
+      applyDocumentBroadcast(world, {
+        type: 'ActiveEffect',
+        action: 'create',
+        result: [{ _id: EFFECT_ID }],
+        parentUuid: `Scene.${SCENE_ID}.Token.missing000000000.ActorDelta.missing000000000`,
+      }),
+    ).toBe(false);
+    expect(token.delta).toBeUndefined();
   });
 });
 

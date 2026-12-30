@@ -19,16 +19,16 @@ This project uses **bun** as the package manager and **`just`** as the task
 runner (`bun.lock`, `justfile`). Prefer the `just` recipes — they are what CI
 runs and keep local/CI parity.
 
-- `just qa` — one-shot gate before committing: biome lint + `tsc` + Vitest. Run this first.
-- `just check-types` — `tsc --noEmit` only
+- `just qa` — one-shot gate before committing: biome lint + `tsc` (`src/` and `scripts/`) + Vitest with coverage. Run this first.
+- `just check-types` — `tsc --noEmit` on `src/` only; `just check-types-scripts` for `scripts/`
 - `just test` — unit tests (Vitest); `just test-coverage` for coverage
 - `just lint` / `just lint-fix` — biome check (the linter+formatter); `lint-fix` auto-fixes
 - `just build` — compile TypeScript
 - `just test-e2e` — end-to-end tests (Playwright, headless)
 - `just antipatterns` — ast-grep anti-pattern scan
 
-A pre-commit hook (lint-staged) runs `biome check --write` on staged files, so
-formatting is auto-applied at commit time. When only specific files need
+The pre-commit hooks (`pre-commit install`) run `biome check --write` on staged files.
+A commit stops when that changes a file: `git add` the result and commit again. When only specific files need
 formatting (e.g. avoiding pre-existing lint debt elsewhere), run
 `bunx biome check --write <paths>` on just those files.
 

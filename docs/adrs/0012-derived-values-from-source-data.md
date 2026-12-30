@@ -19,8 +19,8 @@ Some of these values follow from source data by fixed rules; others depend on eq
 | Value | Rule |
 |-------|------|
 | Ability modifier | `floor((score - 10) / 2)` |
-| Character level | sum of `system.levels` over the actor's `class` items |
-| Proficiency bonus | `floor((level - 1) / 4) + 2` |
+| Character level | sum of `system.levels` over the actor's `class` items; 0 for a dnd5e character without any (#339) |
+| Proficiency bonus | `floor((level - 1) / 4) + 2`; for an NPC, the same from `max(CR, 1)` (#311) |
 | Armor class | the stored flat value, only when the calculation is `flat` |
 
 Everything else (non-flat AC, save and skill totals, a character's `hp.max` stored as `null`, anything an Active Effect changes) is not reimplemented. The mapper records it in `derivedUnavailable`, and the handlers print a label saying the value needs a prepared client instead of "Unknown" or a default number.

@@ -161,6 +161,47 @@ describe('Config', () => {
       expect(() => config.cache).toThrow(/CACHE_MAX_SIZE must be an integer of at least 1/);
     });
 
+    it.each([
+      ['FOUNDRY_TIMEOUT', '0', 1],
+      ['FOUNDRY_TIMEOUT', '-1', 1],
+      ['FOUNDRY_RETRY_ATTEMPTS', '-1', 0],
+      ['FOUNDRY_RETRY_DELAY', '0', 1],
+      ['FOUNDRY_RETRY_DELAY', '-1', 1],
+      ['CACHE_TTL_SECONDS', '0', 1],
+      ['CACHE_TTL_SECONDS', '-1', 1],
+    ])('should reject %s set to %s (minimum %i, #319)', async (name, value, minimum) => {
+      process.env = {
+        FOUNDRY_URL: 'http://localhost:30000',
+        NODE_ENV: 'test',
+        [name]: value,
+      };
+
+      const { config, resetConfig } = await import('../index.js');
+      resetConfig();
+
+      expect(() => config.foundry).toThrow(
+        new RegExp(`${name} must be an integer of at least ${minimum}`),
+      );
+    });
+
+    it('should accept each numeric setting at its minimum', async () => {
+      process.env = {
+        FOUNDRY_URL: 'http://localhost:30000',
+        NODE_ENV: 'test',
+        FOUNDRY_TIMEOUT: '1',
+        FOUNDRY_RETRY_ATTEMPTS: '0',
+        FOUNDRY_RETRY_DELAY: '1',
+        CACHE_TTL_SECONDS: '1',
+        CACHE_MAX_SIZE: '1',
+      };
+
+      const { config, resetConfig } = await import('../index.js');
+      resetConfig();
+
+      expect(config.foundry).toMatchObject({ timeout: 1, retryAttempts: 0, retryDelay: 1 });
+      expect(config.cache).toMatchObject({ ttlSeconds: 1, maxSize: 1 });
+    });
+
     // parseInt stops at the first non-digit, so these used to load as 5 and 1 (#293).
     it.each(
       [
@@ -220,6 +261,28 @@ describe('Config', () => {
       expect(config.cache.enabled).toBe(false);
     });
   });
+
+  describe('FOUNDRY_WRITE_ENABLED', () => {
+    it.each([
+      ['true', true],
+      ['false', false],
+      ['TRUE', false],
+      ['1', false],
+      ['', false],
+      [undefined, false],
+    ])('%j switches writes to %s', async (value, enabled) => {
+      process.env = { ...mockEnv };
+      if (value !== undefined) {
+        process.env.FOUNDRY_WRITE_ENABLED = value;
+      }
+
+      const { config, resetConfig } = await import('../index.js');
+      resetConfig();
+
+      expect(config.foundry.writeEnabled).toBe(enabled);
+    });
+  });
+
   describe('FOUNDRY_REST_URL (REST bridge augment)', () => {
     it('reads the bridge URL', async () => {
       process.env = {
