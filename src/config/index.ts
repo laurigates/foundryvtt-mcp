@@ -8,6 +8,7 @@
  * @author FoundryVTT MCP Team
  */
 
+import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 /**
@@ -118,7 +119,74 @@ const ConfigSchema = z.object({
  * This type provides compile-time type checking for configuration objects
  * and ensures consistency between the schema and type definitions.
  */
-type Config = z.infer<typeof ConfigSchema>;
+type SingleConfig = z.infer<typeof ConfigSchema>;
+const TargetSchema = ConfigSchema.shape.foundry
+  .extend({
+    id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/),
+    expectedWorldId: z.string().trim().min(1),
+    passwordEnv: z.string().min(1).optional(),
+    apiKeyEnv: z.string().min(1).optional(),
+  })
+  .strict();
+const TargetsSchema = z.strictObject({
+  version: z.literal(1).default(1),
+  targets: z.array(TargetSchema).min(1),
+});
+
+export type TargetConfig = z.infer<typeof TargetSchema>;
+type Config =
+  | (SingleConfig & { targets?: never })
+  | (Omit<SingleConfig, 'foundry'> & { targets: TargetConfig[]; foundry?: never });
+
+/** An explicit target never inherits credentials or write permissions from another world. */
+function readTargets(): TargetConfig[] | undefined {
+  const { FOUNDRY_TARGETS_JSON: json, FOUNDRY_TARGETS_FILE: file } = process.env;
+  if (json === undefined && file === undefined) {
+    return undefined;
+  }
+  if (json !== undefined && file !== undefined) {
+    throw new Error('Set only one of FOUNDRY_TARGETS_JSON and FOUNDRY_TARGETS_FILE');
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(file !== undefined ? readFileSync(file, 'utf8') : (json ?? ''));
+  } catch {
+    // JSON.parse can include credentials from the input in its error message.
+    throw new Error(
+      file !== undefined ? 'Invalid FOUNDRY_TARGETS_FILE' : 'Invalid FOUNDRY_TARGETS_JSON',
+    );
+  }
+  const parsed = TargetsSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error(
+      `Invalid target configuration at ${parsed.error.issues[0]?.path.join('.') || 'root'}`,
+    );
+  }
+  const ids = new Set<string>();
+  for (const target of parsed.data.targets) {
+    if (ids.has(target.id)) {
+      throw new Error(`Duplicate target id: ${target.id}`);
+    }
+    ids.add(target.id);
+    for (const key of ['password', 'apiKey'] as const) {
+      const variable = target[`${key}Env`];
+      if (!variable) {
+        continue;
+      }
+      if (target[key] !== undefined || !process.env[variable]) {
+        throw new Error(`Missing or conflicting ${key} for target ${target.id}`);
+      }
+      target[key] = process.env[variable];
+    }
+    if (!(target.userId || target.username) || !target.password) {
+      throw new Error(`Target ${target.id} requires Socket.IO credentials`);
+    }
+    if (Boolean(target.apiKey) !== Boolean(target.restUrl)) {
+      throw new Error(`Target ${target.id} requires both restUrl and apiKey for dual mode`);
+    }
+  }
+  return parsed.data.targets;
+}
 
 /**
  * Loads and validates configuration from environment variables
@@ -169,6 +237,10 @@ function loadConfig(): Config {
   };
 
   try {
+    const targets = readTargets();
+    if (targets) {
+      return { ...ConfigSchema.omit({ foundry: true }).parse(rawConfig), targets };
+    }
     return ConfigSchema.parse(rawConfig);
   } catch (error) {
     if (error instanceof z.ZodError) {
@@ -190,6 +262,10 @@ function loadConfig(): Config {
       console.error('  • Ensure FOUNDRY_URL includes protocol (http:// or https://)');
       console.error('  • For setup guidance, see: SETUP_GUIDE.md');
       console.error('  • Run the setup wizard: npm run setup');
+    }
+
+    if (error instanceof Error && !(error instanceof z.ZodError)) {
+      console.error(error.message);
     }
 
     // In test environment, throw error instead of exiting process

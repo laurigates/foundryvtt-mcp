@@ -282,6 +282,8 @@ const WorldDataSchema = z.object({
 
 export interface FoundryClientConfig {
   baseUrl: string;
+  /** Required for named targets. Checked before any native snapshot is published. */
+  expectedWorldId?: string;
   apiKey?: string;
   /**
    * REST bridge server (FOUNDRY_REST_URL). With `apiKey` and Socket.IO
@@ -807,6 +809,10 @@ export class FoundryClient {
     // Connect authenticated socket and load world data
     const worldData = await this.connectAndLoadWorld(session);
     this.assertCurrent(generation);
+    if (!this.matchesConfiguredWorld(worldData)) {
+      await this.disconnect();
+      throw new Error('Socket.IO world does not match expectedWorldId');
+    }
     this.worldData = worldData;
     this.worldDataStale = false;
     this.sessionUnconfirmed = false;
@@ -818,6 +824,11 @@ export class FoundryClient {
       scenes: worldData.scenes.length,
       items: worldData.items.length,
     });
+  }
+
+  private matchesConfiguredWorld(snapshot: WorldData | null): boolean {
+    const expected = this.config.expectedWorldId;
+    return expected === undefined || snapshot?.world?.id === expected;
   }
 
   private assertCurrent(generation: number): void {
@@ -1375,6 +1386,13 @@ export class FoundryClient {
             reject(new Error('The connection was replaced during the refresh'));
             return;
           }
+          if (!this.matchesConfiguredWorld(worldData)) {
+            this.disconnect().then(
+              () => reject(new Error('Socket.IO world does not match expectedWorldId')),
+              reject,
+            );
+            return;
+          }
           // Published here rather than after an await, so a broadcast arriving
           // next applies to this snapshot and not to the one it replaces.
           this.worldData = worldData;
@@ -1728,6 +1746,13 @@ export class FoundryClient {
     action: 'create' | 'update' | 'delete',
     operation: Record<string, unknown>,
   ): Promise<unknown[]> {
+    // Check each step of multi-document writes, including after a reconnect.
+    if (
+      this.config.expectedWorldId &&
+      (this.worldDataStale || !this.matchesConfiguredWorld(this.worldData))
+    ) {
+      throw new Error('The configured world has not been confirmed for this connection');
+    }
     const request = {
       type,
       action,

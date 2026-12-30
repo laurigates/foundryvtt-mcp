@@ -30,19 +30,8 @@ import {
   ReadResourceRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { config } from './config/index.js';
-import { DiagnosticsClient } from './diagnostics/client.js';
-import { FoundryClient, type FoundryClientConfig } from './foundry/client.js';
+import { TargetSessions } from './sessions/targets.js';
 import { onFirstTrigger } from './shutdown.js';
-import type { ToolAvailability } from './tools/index.js';
-import {
-  assertResourceAvailable,
-  assertToolAvailable,
-  getAvailableResources,
-  getAvailableTools,
-  routeResourceRequest,
-  routeToolRequest,
-} from './tools/index.js';
-import { DiagnosticSystem } from './utils/diagnostics.js';
 import { logger } from './utils/logger.js';
 
 /**
@@ -51,10 +40,7 @@ import { logger } from './utils/logger.js';
  */
 class FoundryMCPServer {
   private server: Server;
-  private foundryClient: FoundryClient;
-  private diagnosticsClient: DiagnosticsClient;
-  private diagnosticSystem: DiagnosticSystem;
-  private toolAvailability: ToolAvailability;
+  private readonly sessions: TargetSessions;
 
   /**
    * Creates a new FoundryMCPServer instance.
@@ -74,45 +60,7 @@ class FoundryMCPServer {
       },
     );
 
-    // Initialize FoundryVTT client with configuration
-    const clientConfig: FoundryClientConfig = {
-      baseUrl: config.foundry.url,
-      socketPath: config.foundry.socketPath,
-      timeout: config.foundry.timeout,
-      retryAttempts: config.foundry.retryAttempts,
-      retryDelay: config.foundry.retryDelay,
-      writeEnabled: config.foundry.writeEnabled,
-    };
-    if (config.foundry.apiKey) {
-      clientConfig.apiKey = config.foundry.apiKey;
-    }
-    if (config.foundry.restUrl) {
-      clientConfig.restUrl = config.foundry.restUrl;
-    }
-    if (config.foundry.username) {
-      clientConfig.username = config.foundry.username;
-    }
-    if (config.foundry.password) {
-      clientConfig.password = config.foundry.password;
-    }
-    if (config.foundry.userId) {
-      clientConfig.userId = config.foundry.userId;
-    }
-    this.foundryClient = new FoundryClient(clientConfig);
-    for (const warning of this.foundryClient.getTransportWarnings()) {
-      logger.warn(warning);
-    }
-    this.toolAvailability = {
-      transport: this.foundryClient.getTransportMode(),
-      writeEnabled: clientConfig.writeEnabled ?? false,
-    };
-
-    // Initialize DiagnosticsClient
-    this.diagnosticsClient = new DiagnosticsClient(this.foundryClient);
-
-    // Initialize DiagnosticSystem
-    this.diagnosticSystem = new DiagnosticSystem(this.foundryClient);
-
+    this.sessions = new TargetSessions(config);
     this.setupHandlers();
   }
 
@@ -123,23 +71,11 @@ class FoundryMCPServer {
   private setupHandlers(): void {
     // List available tools
     this.server.setRequestHandler(ListToolsRequestSchema, async () => {
-      const availableTools = getAvailableTools(this.toolAvailability);
-      logger.info('Listing available tools', {
-        transport: this.toolAvailability.transport,
-        writeEnabled: this.toolAvailability.writeEnabled,
-        count: availableTools.length,
-      });
-      return { tools: availableTools };
+      return { tools: this.sessions.listTools() };
     });
 
-    // List available resources
     this.server.setRequestHandler(ListResourcesRequestSchema, async () => {
-      const availableResources = getAvailableResources(this.toolAvailability.transport);
-      logger.info('Listing available resources', {
-        transport: this.toolAvailability.transport,
-        count: availableResources.length,
-      });
-      return { resources: availableResources };
+      return { resources: this.sessions.listResources() };
     });
 
     // Handle tool calls
@@ -148,17 +84,7 @@ class FoundryMCPServer {
       logger.info('Executing tool', { name, args });
 
       try {
-        // Discovery and execution share the availability rules: a tool that is
-        // not listed cannot be called either.
-        assertToolAvailable(name, this.toolAvailability);
-
-        return (await routeToolRequest(
-          name,
-          args || {},
-          this.foundryClient,
-          this.diagnosticsClient,
-          this.diagnosticSystem,
-        )) as CallToolResult;
+        return (await this.sessions.callTool(name, args ?? {})) as CallToolResult;
       } catch (error) {
         logger.error('Tool execution failed:', error);
 
@@ -179,8 +105,7 @@ class FoundryMCPServer {
       logger.info('Reading resource', { uri });
 
       try {
-        assertResourceAvailable(uri, this.toolAvailability.transport);
-        return await routeResourceRequest(uri, this.foundryClient, this.diagnosticsClient);
+        return await this.sessions.readResource(uri);
       } catch (error) {
         logger.error('Resource read failed:', error);
 
@@ -203,8 +128,7 @@ class FoundryMCPServer {
   async start(): Promise<void> {
     try {
       // Connect to FoundryVTT
-      await this.foundryClient.connect();
-      logger.info('Connected to FoundryVTT successfully');
+      await this.sessions.connect();
 
       // Start the MCP server
       const transport = new StdioServerTransport();
@@ -222,10 +146,11 @@ class FoundryMCPServer {
    */
   async shutdown(): Promise<void> {
     try {
-      await this.foundryClient.disconnect();
+      await this.sessions.close();
       logger.info('FoundryVTT MCP Server shutdown completed');
     } catch (error) {
       logger.error('Error during shutdown:', error);
+      throw error;
     }
   }
 }
@@ -246,8 +171,12 @@ async function main(): Promise<void> {
   // Handle graceful shutdown
   const shutdownAndExit = onFirstTrigger(async (reason) => {
     logger.info(`${reason}, shutting down gracefully...`);
-    await server.shutdown();
-    process.exit(0);
+    try {
+      await server.shutdown();
+      process.exit(0);
+    } catch {
+      process.exit(1);
+    }
   });
 
   process.on('SIGINT', () => shutdownAndExit('Received SIGINT'));

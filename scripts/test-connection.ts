@@ -47,6 +47,13 @@ function printRestRouteMissing(what: string, route: string): void {
 }
 
 async function testConnection() {
+  if (!config.foundry) {
+    console.error(
+      'test-connection requires single-world settings. Read foundry://targets for named sessions.',
+    );
+    process.exitCode = 1;
+    return;
+  }
   console.log('🧪 FoundryVTT MCP Server - Connection Test\n');
 
   try {

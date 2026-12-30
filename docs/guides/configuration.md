@@ -12,7 +12,7 @@ cp .env.example .env
 
 | Variable | Required when | Description |
 |----------|---------------|-------------|
-| `FOUNDRY_URL` | Always | Active Foundry world URL (e.g. `https://foundry.example.com` or `http://localhost:30000`). |
+| `FOUNDRY_URL` | Single-world settings | Active Foundry world URL (e.g. `https://foundry.example.com` or `http://localhost:30000`). |
 | `FOUNDRY_USERNAME` | Socket.IO mode | Foundry user name. |
 | `FOUNDRY_PASSWORD` | Socket.IO mode | Foundry user password. |
 | `FOUNDRY_API_KEY` | Optional REST bridge | The key of the [REST bridge](#optional-rest-bridge-augment). With `FOUNDRY_REST_URL` and Socket.IO credentials it enables dual mode. |
@@ -33,6 +33,57 @@ cp .env.example .env
 | `CACHE_ENABLED` | `true` | Enable response caching |
 | `CACHE_TTL_SECONDS` | `300` | Cache duration in seconds (minimum 1) |
 | `CACHE_MAX_SIZE` | `1000` | Maximum cache entries (minimum 1) |
+
+## Named targets and sessions
+
+For more than one world, set **one** of `FOUNDRY_TARGETS_FILE` (path to a
+JSON file) or `FOUNDRY_TARGETS_JSON` (its contents). Without either variable
+the single-world settings, tool schemas and resource URIs above still apply.
+
+```json
+{
+  "version": 1,
+  "targets": [
+    {
+      "id": "north",
+      "expectedWorldId": "campaign-north",
+      "url": "https://north.example",
+      "username": "reader",
+      "passwordEnv": "NORTH_PASSWORD"
+    },
+    {
+      "id": "south",
+      "expectedWorldId": "campaign-south",
+      "url": "https://south.example",
+      "username": "reader",
+      "passwordEnv": "SOUTH_PASSWORD",
+      "restUrl": "http://127.0.0.1:3030",
+      "apiKeyEnv": "SOUTH_BRIDGE_KEY"
+    }
+  ]
+}
+```
+
+Give each target a unique `id` and the exact Foundry world ID in
+`expectedWorldId`. Each uses its own Socket.IO credentials (a `username` or
+`userId`, plus `passwordEnv` or `password`). A target can enable the existing
+dual mode with `restUrl` and either `apiKeyEnv` or `apiKey`. The environment
+references name variables in the server process. Keep secrets out of the
+file. Global Foundry settings are ignored, including the write flag.
+Writes require `writeEnabled: true` on the selected target and Foundry
+permission.
+
+Read `foundry://targets` for session status. Each target has its own cache
+and diagnostics. The server checks the world ID on login and refresh.
+An unexpected world closes that session. An offline target never redirects
+requests to another world. Correct its settings and restart the server if
+the initial connection failed.
+
+With several targets, include `target_id` on each tool call, for example
+`search_actors` with `{"target_id":"north","query":"Rook"}`. The tool
+schema lists the configured targets that support it. With one named
+target the argument is optional. Read a named resource by its qualified
+URI, such as `foundry://targets/north/actors`.
 
 ## Server Settings
 
