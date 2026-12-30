@@ -437,7 +437,7 @@ describe('applyDocumentBroadcast — embedded documents', () => {
     ).toBe(false);
   });
 
-  it('ignores synthetic token-actor UUIDs, which are not cached documents', () => {
+  it('ignores the synthetic token-actor UUID form, which the server never sends', () => {
     const world = buildWorldData();
     expect(
       applyDocumentBroadcast(world, {
@@ -447,6 +447,114 @@ describe('applyDocumentBroadcast — embedded documents', () => {
         parentUuid: `Scene.${SCENE_ID}.Token.${TOKEN_ID}.Actor.${ACTOR_ID}`,
       }),
     ).toBe(false);
+  });
+});
+
+describe('applyDocumentBroadcast on an unlinked token delta (#395)', () => {
+  const EFFECT_ID = 'effect0000000000';
+  const parentUuid = `Scene.${SCENE_ID}.Token.${TOKEN_ID}.ActorDelta.${TOKEN_ID}`;
+
+  /** World whose token is an unlinked copy of the actor, with no delta stored. */
+  const buildUnlinked = () => {
+    const world = buildWorldData();
+    const token = world.scenes[0]?.tokens?.[0] as Record<string, unknown>;
+    token.actorId = ACTOR_ID;
+    const apply = (type: string, action: DocumentBroadcast['action'], result: unknown[]) =>
+      applyDocumentBroadcast(world, { type, action, result, parentUuid });
+    return { world, token, apply };
+  };
+
+  it('creates the delta with the first effect and removes the effect again', () => {
+    const { token, apply } = buildUnlinked();
+    const effect = { _id: EFFECT_ID, statuses: ['prone'] };
+
+    expect(apply('ActiveEffect', 'create', [effect])).toBe(true);
+    expect(token.delta).toEqual({ _id: TOKEN_ID, effects: [effect] });
+    expect(apply('ActiveEffect', 'delete', [EFFECT_ID])).toBe(true);
+    expect(token.delta).toEqual({ _id: TOKEN_ID, effects: [] });
+  });
+
+  it('leaves a tombstone for an inherited document, once, and not on the world actor', () => {
+    const { world, token, apply } = buildUnlinked();
+
+    expect(apply('Item', 'delete', [ITEM_ID])).toBe(true);
+    expect(apply('Item', 'delete', [ITEM_ID])).toBe(false);
+
+    expect(token.delta).toEqual({ _id: TOKEN_ID, items: [{ _id: ITEM_ID, _tombstone: true }] });
+    expect(world.actors[0]?.items).toHaveLength(1);
+  });
+
+  it('replaces a tombstone when the document is created again', () => {
+    const { token, apply } = buildUnlinked();
+
+    apply('Item', 'delete', [ITEM_ID]);
+    apply('Item', 'create', [{ _id: ITEM_ID, name: 'Longsword' }]);
+
+    expect(token.delta).toEqual({ _id: TOKEN_ID, items: [{ _id: ITEM_ID, name: 'Longsword' }] });
+  });
+
+  it.each(['create', 'update'] as const)(
+    'drops the delta record when a %s restores the inherited document',
+    (action) => {
+      const { world, token, apply } = buildUnlinked();
+      apply('Item', action === 'create' ? 'delete' : 'update', [
+        action === 'create' ? ITEM_ID : { _id: ITEM_ID, name: 'Bent sword' },
+      ]);
+
+      const restore = parseDocumentBroadcast({
+        type: 'Item',
+        action,
+        result: [{ _id: ITEM_ID, name: 'Longsword' }],
+        operation: { parentUuid, restoreDelta: true },
+      });
+
+      expect(restore && applyDocumentBroadcast(world, restore)).toBe(true);
+      expect(token.delta).toEqual({ _id: TOKEN_ID, items: [] });
+    },
+  );
+
+  it('clears the cached delta when the token is reset to its world actor', () => {
+    const { world, token, apply } = buildUnlinked();
+    apply('ActiveEffect', 'create', [{ _id: EFFECT_ID, statuses: ['prone'] }]);
+    const reset = (tokenId: string) =>
+      applyDocumentBroadcast(world, {
+        type: 'ActorDelta',
+        action: 'delete',
+        result: [TOKEN_ID],
+        parentUuid: `Scene.${SCENE_ID}.Token.${tokenId}`,
+      });
+
+    expect(reset('missing000000000')).toBe(false);
+    expect(token.delta).toBeDefined();
+    expect(reset(TOKEN_ID)).toBe(true);
+    expect(token.delta).toBeUndefined();
+    expect(reset(TOKEN_ID)).toBe(false);
+  });
+
+  it('copies an inherited document into the delta before updating it', () => {
+    const { world, token, apply } = buildUnlinked();
+
+    apply('Item', 'update', [{ _id: ITEM_ID, name: 'Bent sword' }]);
+
+    expect(token.delta).toMatchObject({
+      items: [{ _id: ITEM_ID, name: 'Bent sword', type: 'weapon' }],
+    });
+    expect(world.actors[0]?.items?.[0]?.name).toBe('Longsword');
+  });
+
+  it('ignores an unknown token and an unmodelled document type', () => {
+    const { world, token, apply } = buildUnlinked();
+
+    expect(apply('Unknown', 'create', [{ _id: EFFECT_ID }])).toBe(false);
+    expect(
+      applyDocumentBroadcast(world, {
+        type: 'ActiveEffect',
+        action: 'create',
+        result: [{ _id: EFFECT_ID }],
+        parentUuid: `Scene.${SCENE_ID}.Token.missing000000000.ActorDelta.missing000000000`,
+      }),
+    ).toBe(false);
+    expect(token.delta).toBeUndefined();
   });
 });
 

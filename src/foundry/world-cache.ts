@@ -30,6 +30,8 @@ export interface DocumentBroadcast {
   result: unknown[];
   /** Present for embedded documents: "Actor.<id>", "Scene.<id>", … */
   parentUuid?: string;
+  /** The change drops a token delta's own record, so the world actor's shows again. */
+  restoreDelta?: boolean;
 }
 
 /**
@@ -68,6 +70,7 @@ const EMBEDDED_COLLECTIONS: Record<string, Record<string, string>> = {
   JournalEntry: { JournalEntryPage: 'pages' },
   Combat: { Combatant: 'combatants' },
   Item: { ActiveEffect: 'effects' },
+  ActorDelta: { Item: 'items', ActiveEffect: 'effects' },
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -106,6 +109,9 @@ export function parseDocumentBroadcast(payload: unknown): DocumentBroadcast | nu
   const parentUuid = isRecord(operation) ? operation.parentUuid : undefined;
   if (typeof parentUuid === 'string' && parentUuid) {
     broadcast.parentUuid = parentUuid;
+  }
+  if (isRecord(operation) && operation.restoreDelta === true) {
+    broadcast.restoreDelta = true;
   }
   return broadcast;
 }
@@ -270,13 +276,119 @@ function applyToCollection(
 }
 
 /**
+ * Applies a change to one of an unlinked token's delta collections (#395).
+ *
+ * A delta collection records differences from the world actor's collection, so
+ * it needs what Foundry's own delta collection does on top of a plain one:
+ * deleting an inherited document leaves a tombstone, creating over a tombstone
+ * replaces it, and updating an inherited document first copies it in. A create
+ * or update flagged `restoreDelta` drops the delta's record, tombstone or not.
+ *
+ * @returns true if the collection changed
+ */
+function applyToDeltaCollection(
+  records: Array<Record<string, unknown>>,
+  inherited: Array<Record<string, unknown>>,
+  { action, result, restoreDelta }: DocumentBroadcast,
+): boolean {
+  if (action === 'delete') {
+    const isTombstoned = (id: unknown) =>
+      records.some((record) => record._id === id && record._tombstone);
+    const ids = result.filter((id) => !isTombstoned(id));
+    let changed = applyToCollection(records, action, ids);
+    for (const id of ids) {
+      if (inherited.some((doc) => doc._id === id)) {
+        records.push({ _id: id, _tombstone: true });
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  if (restoreDelta) {
+    const ids = result.map((doc) => (isRecord(doc) ? doc._id : undefined));
+    return applyToCollection(records, 'delete', ids);
+  }
+
+  for (const doc of result) {
+    if (!isRecord(doc)) {
+      continue;
+    }
+    const index = records.findIndex((record) => record._id === doc._id);
+    if (action === 'create' && records[index]?._tombstone) {
+      records.splice(index, 1);
+    }
+    const base = inherited.find((candidate) => candidate._id === doc._id);
+    if (action === 'update' && index === -1 && base) {
+      records.push(structuredClone(base));
+    }
+  }
+  return applyToCollection(records, action, result);
+}
+
+/**
+ * Applies a change parented to `Scene.<sid>.Token.<tid>.ActorDelta.<did>`: an
+ * item or effect on an unlinked token's actor.
+ *
+ * @returns true if the cache changed
+ */
+function applyToTokenDelta(
+  worldData: WorldData,
+  ids: { sceneId: string | undefined; tokenId: string | undefined; deltaId: string | undefined },
+  broadcast: DocumentBroadcast,
+): boolean {
+  const field = EMBEDDED_COLLECTIONS.ActorDelta?.[broadcast.type];
+  const scene = worldData.scenes?.find((s) => s._id === ids.sceneId);
+  const token = scene?.tokens?.find((t) => t._id === ids.tokenId);
+  if (!field || !token) {
+    return false;
+  }
+
+  // Foundry stores no delta until the token's actor first diverges.
+  const delta = isRecord(token.delta) ? token.delta : { _id: ids.deltaId };
+  const records = Array.isArray(delta[field]) ? delta[field] : [];
+  const actor = worldData.actors?.find((a) => a._id === token.actorId);
+  const inherited = (actor as Record<string, unknown> | undefined)?.[field];
+
+  const changed = applyToDeltaCollection(
+    records,
+    Array.isArray(inherited) ? inherited : [],
+    broadcast,
+  );
+  if (changed) {
+    delta[field] = records;
+    token.delta = delta;
+  }
+  return changed;
+}
+
+/**
+ * Applies an unlinked token's reset to its world actor: Foundry deletes the
+ * `ActorDelta`, whose parent is `Scene.<sid>.Token.<tid>`.
+ *
+ * @returns true if the cache changed
+ */
+function clearTokenDelta(
+  worldData: WorldData,
+  sceneId: string | undefined,
+  tokenId: string | undefined,
+): boolean {
+  const scene = worldData.scenes?.find((s) => s._id === sceneId);
+  const token = scene?.tokens?.find((t) => t._id === tokenId);
+  if (!token?.delta) {
+    return false;
+  }
+  delete token.delta;
+  return true;
+}
+
+/**
  * Resolves the parent document a broadcast targets.
  *
- * Handles the simple `<Type>.<id>` form. The synthetic-token-actor form
- * (`Scene.<sid>.Token.<tid>.Actor.<aid>`, used for unlinked tokens) is **not**
- * resolved: that actor is a per-token delta rather than a document in any cached
- * collection, so those broadcasts are dropped and the affected token actor stays
- * stale until `refresh_world_data`.
+ * Handles the simple `<Type>.<id>` form; an unlinked token's delta goes through
+ * {@link applyToTokenDelta} instead. Deeper parents (an effect on an item, for
+ * example) are not resolved: those broadcasts are dropped and the document
+ * stays stale until `refresh_world_data`.
  */
 function resolveParent(
   worldData: WorldData,
@@ -317,8 +429,8 @@ function resolveParent(
  * Applies a validated broadcast to the cached world state, in place.
  *
  * @returns true if the cache changed; false when the broadcast targets something
- *   not cached (an unmodelled document type, an unknown parent, a synthetic
- *   token actor), in which case the cache is left untouched.
+ *   not cached (an unmodelled document type, an unknown parent), in which case
+ *   the cache is left untouched.
  */
 export function applyDocumentBroadcast(
   worldData: WorldData,
@@ -330,6 +442,15 @@ export function applyDocumentBroadcast(
   }
 
   if (parentUuid) {
+    const segments = parentUuid.split('.');
+    if (segments.length === 6 && segments[0] === 'Scene' && segments[4] === 'ActorDelta') {
+      const [, sceneId, , tokenId, , deltaId] = segments;
+      return applyToTokenDelta(worldData, { sceneId, tokenId, deltaId }, broadcast);
+    }
+    if (segments.length === 4 && type === 'ActorDelta' && action === 'delete') {
+      return clearTokenDelta(worldData, segments[1], segments[3]);
+    }
+
     const resolved = resolveParent(worldData, parentUuid);
     if (!resolved) {
       return false;

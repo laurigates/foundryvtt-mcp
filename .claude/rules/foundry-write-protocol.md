@@ -87,9 +87,14 @@ Consequences for new write tools:
   `TOP_LEVEL_COLLECTIONS` or `EMBEDDED_COLLECTIONS` in `world-cache.ts`.
   Unmapped types are dropped silently (by design — an unmodelled payload leaves
   the cache stale rather than corrupt).
-- **Known gap**: broadcasts parented to a *synthetic token actor*
-  (`Scene.<sid>.Token.<tid>.Actor.<aid>`, unlinked tokens) are not applied —
-  that actor is a per-token delta, not a document in any cached collection.
+- **Unlinked tokens are addressed through their delta**:
+  `Scene.<sid>.Token.<tid>.ActorDelta.<did>`, where `<did>` is `token.delta._id`,
+  or the token's id when no delta is stored. The server rejects
+  `…Token.<tid>.Actor.<aid>` (#395). Creates, updates and deletes of items and
+  effects under that parent reach the cached `token.delta`, and deleting the
+  `ActorDelta` (a reset to the world actor) clears it.
+- **Known gap**: updates to the `ActorDelta` document itself (an unlinked
+  token's HP or name), and effects on an item the token owns, are not applied.
   Those still need `refresh_world_data`.
 - `refreshWorldData()` (re-emits `world`) remains the full-resync escape hatch.
 
