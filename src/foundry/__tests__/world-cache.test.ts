@@ -513,6 +513,24 @@ describe('applyDocumentBroadcast on an unlinked token delta (#395)', () => {
     },
   );
 
+  it('clears the cached delta when the token is reset to its world actor', () => {
+    const { world, token, apply } = buildUnlinked();
+    apply('ActiveEffect', 'create', [{ _id: EFFECT_ID, statuses: ['prone'] }]);
+    const reset = (tokenId: string) =>
+      applyDocumentBroadcast(world, {
+        type: 'ActorDelta',
+        action: 'delete',
+        result: [TOKEN_ID],
+        parentUuid: `Scene.${SCENE_ID}.Token.${tokenId}`,
+      });
+
+    expect(reset('missing000000000')).toBe(false);
+    expect(token.delta).toBeDefined();
+    expect(reset(TOKEN_ID)).toBe(true);
+    expect(token.delta).toBeUndefined();
+    expect(reset(TOKEN_ID)).toBe(false);
+  });
+
   it('copies an inherited document into the delta before updating it', () => {
     const { world, token, apply } = buildUnlinked();
 

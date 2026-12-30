@@ -138,7 +138,9 @@ export async function handleApplyStatusEffect(
   const effects = linked
     ? worldEffects
     : mergeDeltaEffects(worldEffects, token.delta?.effects ?? []);
-  const existing = effects.find((e) => e.statuses?.includes(statusId));
+  // Only the first match is removed: another one can be a different condition
+  // that includes this status, so it is named in the answer instead.
+  const [existing, ...others] = effects.filter((e) => e.statuses?.includes(statusId));
 
   return withToolError('apply status effect', async () => {
     if (active) {
@@ -171,8 +173,11 @@ export async function handleApplyStatusEffect(
       );
     }
     await foundryClient.deleteActorEffect(parentActorUuid, existing._id);
+    const remaining = others.map((e) => `${e.name} (${e._id})`).join(', ');
     return statusResult(
-      `Removed status effect '${statusId}' (effect ${existing._id}).`,
+      `Removed status effect '${statusId}' (effect ${existing._id}).${
+        remaining ? ` '${statusId}' is still active through ${remaining}.` : ''
+      }`,
       tokenId,
       located.scene,
       statusId,

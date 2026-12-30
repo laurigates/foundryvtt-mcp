@@ -281,8 +281,8 @@ function applyToCollection(
  * A delta collection records differences from the world actor's collection, so
  * it needs what Foundry's own delta collection does on top of a plain one:
  * deleting an inherited document leaves a tombstone, creating over a tombstone
- * replaces it, and updating an inherited document first copies it in. A change
- * flagged `restoreDelta` drops the delta's record, tombstone or not.
+ * replaces it, and updating an inherited document first copies it in. A create
+ * or update flagged `restoreDelta` drops the delta's record, tombstone or not.
  *
  * @returns true if the collection changed
  */
@@ -363,6 +363,26 @@ function applyToTokenDelta(
 }
 
 /**
+ * Applies an unlinked token's reset to its world actor: Foundry deletes the
+ * `ActorDelta`, whose parent is `Scene.<sid>.Token.<tid>`.
+ *
+ * @returns true if the cache changed
+ */
+function clearTokenDelta(
+  worldData: WorldData,
+  sceneId: string | undefined,
+  tokenId: string | undefined,
+): boolean {
+  const scene = worldData.scenes?.find((s) => s._id === sceneId);
+  const token = scene?.tokens?.find((t) => t._id === tokenId);
+  if (!token?.delta) {
+    return false;
+  }
+  delete token.delta;
+  return true;
+}
+
+/**
  * Resolves the parent document a broadcast targets.
  *
  * Handles the simple `<Type>.<id>` form; an unlinked token's delta goes through
@@ -426,6 +446,9 @@ export function applyDocumentBroadcast(
     if (segments.length === 6 && segments[0] === 'Scene' && segments[4] === 'ActorDelta') {
       const [, sceneId, , tokenId, , deltaId] = segments;
       return applyToTokenDelta(worldData, { sceneId, tokenId, deltaId }, broadcast);
+    }
+    if (segments.length === 4 && type === 'ActorDelta' && action === 'delete') {
+      return clearTokenDelta(worldData, segments[1], segments[3]);
     }
 
     const resolved = resolveParent(worldData, parentUuid);

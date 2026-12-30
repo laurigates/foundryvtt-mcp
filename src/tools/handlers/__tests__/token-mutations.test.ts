@@ -153,6 +153,33 @@ describe('Token mutation handlers', () => {
       expect(client.createActorStatusEffect).not.toHaveBeenCalled();
     });
 
+    it('names the effects that still carry a removed status', async () => {
+      const token = {
+        _id: TOKEN_ID,
+        actorId: ACTOR_ID,
+        actorLink: false,
+        delta: {
+          _id: TOKEN_ID,
+          effects: [{ _id: EFFECT_ID, name: 'Prone', statuses: ['prone'] }],
+        },
+      };
+      const inherited = { _id: 'inherited0000000', name: 'Unconscious', statuses: ['prone'] };
+      const client = createMockClient({
+        located: { scene: makeScene(token), token },
+        actor: { effects: [inherited] } as unknown as WorldActor,
+      });
+
+      const result = await handleApplyStatusEffect(
+        { tokenId: TOKEN_ID, statusId: 'prone', active: false },
+        client,
+      );
+
+      expect(client.deleteActorEffect).toHaveBeenCalledTimes(1);
+      expect(result.content[0].text).toContain(
+        "'prone' is still active through Unconscious (inherited0000000)",
+      );
+    });
+
     it('applies a status whose inherited effect the token has removed', async () => {
       const token = {
         _id: TOKEN_ID,

@@ -91,9 +91,11 @@ Consequences for new write tools:
   `Scene.<sid>.Token.<tid>.ActorDelta.<did>`, where `<did>` is `token.delta._id`,
   or the token's id when no delta is stored. The server rejects
   `…Token.<tid>.Actor.<aid>` (#395). Creates, updates and deletes of items and
-  effects under that parent reach the cached `token.delta`.
+  effects under that parent reach the cached `token.delta`, and deleting the
+  `ActorDelta` (a reset to the world actor) clears it.
 - **Known gap**: updates to the `ActorDelta` document itself (an unlinked
-  token's HP or name) are not applied. Those still need `refresh_world_data`.
+  token's HP or name), and effects on an item the token owns, are not applied.
+  Those still need `refresh_world_data`.
 - `refreshWorldData()` (re-emits `world`) remains the full-resync escape hatch.
 
 ## Verify the protocol against the bundled app source — don't guess
