@@ -44,10 +44,16 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# A new push to a pull request cancels its older run; runs on main always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   preflight:
     name: Check FoundryVTT credentials
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-slim
+    timeout-minutes: 10
     outputs:
       configured: ${{ steps.check.outputs.configured }}
     steps:

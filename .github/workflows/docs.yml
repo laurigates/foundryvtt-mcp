@@ -38,6 +38,7 @@ jobs:
   # Build documentation
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       # actions/configure-pages calls the Pages REST API, so the build job needs
@@ -93,6 +94,7 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     needs: build
     permissions:
       contents: read
