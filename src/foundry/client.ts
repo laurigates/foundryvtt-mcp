@@ -491,6 +491,21 @@ export interface CompendiumSearchParams {
  */
 export type AttributePatch = Record<string, number | string | boolean>;
 
+/** A Combat exists even though its embedded Combatants could not be confirmed. */
+export class CombatantCreationError extends Error {
+  constructor(
+    readonly combatId: string,
+    cause: unknown,
+  ) {
+    super(
+      `Combat ${combatId} was created. Check it before retrying. ` +
+        `Combatant creation could not be confirmed: ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
+    this.name = 'CombatantCreationError';
+  }
+}
+
 export class FoundryClient {
   private http: AxiosInstance;
   private socket: Socket | null = null;
@@ -1973,6 +1988,7 @@ export class FoundryClient {
    * @param sceneId - 16-char alphanumeric Scene document id the combat runs on
    * @param combatants - combatant seeds ({ tokenId, sceneId, actorId? })
    * @returns the new combat id and the number of combatants created
+   * @throws CombatantCreationError with the new Combat id if the second step fails
    */
   async startCombat(
     sceneId: string,
@@ -1998,10 +2014,14 @@ export class FoundryClient {
     }
 
     if (combatants.length > 0) {
-      await this.modifyDocument('Combatant', 'create', {
-        data: combatants,
-        parentUuid: `Combat.${combatId}`,
-      });
+      try {
+        await this.modifyDocument('Combatant', 'create', {
+          data: combatants,
+          parentUuid: `Combat.${combatId}`,
+        });
+      } catch (cause) {
+        throw new CombatantCreationError(combatId, cause);
+      }
     }
 
     return { combatId, combatantCount: combatants.length };
