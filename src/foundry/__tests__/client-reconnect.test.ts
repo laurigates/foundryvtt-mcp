@@ -75,9 +75,10 @@ type FakeSocket = ReturnType<typeof fakeSocket>;
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
 
-async function connectOn(socket: FakeSocket) {
+async function connectOn(socket: FakeSocket, expectedWorldId?: string) {
   const client = new FoundryClient({
     baseUrl: 'http://localhost:30000',
+    ...(expectedWorldId && { expectedWorldId }),
     username: 'gm',
     password: 'secret',
     writeEnabled: true,
@@ -108,6 +109,36 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('configured world identity', () => {
+  it('refuses the first snapshot when the configured id differs and detaches the socket', async () => {
+    const socket = fakeSocket(world('First seen'));
+    await expect(connectOn(socket, 'another')).rejects.toThrow('expectedWorldId');
+    expect(socket.disconnect).toHaveBeenCalled();
+    expect(socket.listenerCount()).toBe(0);
+  });
+
+  it('closes the session before publishing a different world on refresh', async () => {
+    const socket = fakeSocket(world('old'), { ...world('other'), world: { id: 'different' } });
+    const client = await connectOn(socket, 'w');
+    await expect(client.refreshWorldData()).rejects.toThrow('expectedWorldId');
+    expect(client.isConnected()).toBe(false);
+    expect(client.getWorldData()).toBeNull();
+    expect(socket.listenerCount()).toBe(0);
+  });
+
+  it('blocks writes until a reconnected socket confirms the configured world', async () => {
+    const socket = fakeSocket(world('old'));
+    const client = await connectOn(socket, 'w');
+    dropAndReconnect(socket);
+    socket.fire('session', { userId: 'user' });
+    const write = expect(client.startCombat('a'.repeat(16), [])).rejects.toThrow('world');
+    await vi.advanceTimersByTimeAsync(1000);
+    await write;
+    expect(socket.emit.mock.calls.some(([event]) => event === 'modifyDocument')).toBe(false);
+    await client.disconnect();
+  });
 });
 
 describe('world snapshot requests', () => {

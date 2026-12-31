@@ -12,6 +12,13 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { RESOURCE_CAPABILITIES, sourceOrder } from '../foundry/capabilities.js';
 import type { TransportMode } from '../foundry/transport.js';
 
+export const statusResource = {
+  uri: 'foundry://targets',
+  name: 'Target sessions',
+  description: 'Configured worlds, connection states and write permissions',
+  mimeType: 'application/json',
+};
+
 export const resourceDefinitions = [
   {
     uri: 'foundry://actors',
@@ -75,14 +82,21 @@ export function getAllResources() {
 }
 
 /** Whether a resource belongs in resources/list and can be read in this mode. */
-export function isResourceAvailable(uri: string, transport: TransportMode): boolean {
+export function isResourceAvailable(uri: string, transport: TransportMode, named = false): boolean {
+  if (uri === statusResource.uri && !named) {
+    return false;
+  }
   const primary = RESOURCE_CAPABILITIES[uri]?.[0];
   return primary !== undefined && sourceOrder(primary, transport).length > 0;
 }
 
 /** The resources that the configured MCP server can meaningfully offer. */
-export function getAvailableResources(transport: TransportMode): typeof resourceDefinitions {
-  return resourceDefinitions.filter((resource) => isResourceAvailable(resource.uri, transport));
+export function getAvailableResources(
+  transport: TransportMode,
+  named = false,
+): typeof resourceDefinitions {
+  const definitions = named ? [statusResource, ...resourceDefinitions] : resourceDefinitions;
+  return definitions.filter((resource) => isResourceAvailable(resource.uri, transport, named));
 }
 
 /**
@@ -91,11 +105,15 @@ export function getAvailableResources(transport: TransportMode): typeof resource
  * @throws McpError `InvalidParams` for an unknown resource, `InvalidRequest`
  *   with the reason for one this mode cannot serve.
  */
-export function assertResourceAvailable(uri: string, transport: TransportMode): void {
-  if (RESOURCE_CAPABILITIES[uri] === undefined) {
+export function assertResourceAvailable(
+  uri: string,
+  transport: TransportMode,
+  named = false,
+): void {
+  if (RESOURCE_CAPABILITIES[uri] === undefined || (uri === statusResource.uri && !named)) {
     throw new McpError(ErrorCode.InvalidParams, `Unknown resource URI: ${uri}`);
   }
-  if (isResourceAvailable(uri, transport)) {
+  if (isResourceAvailable(uri, transport, named)) {
     return;
   }
   throw new McpError(

@@ -125,6 +125,7 @@ export const TOOL_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> 
  * tools/resources.ts).
  */
 export const RESOURCE_CAPABILITIES: Readonly<Record<string, readonly Capability[]>> = {
+  'foundry://targets': ['local'],
   'foundry://actors': ['actors', 'actor-derived'],
   'foundry://items': ['items'],
   // The list comes from the snapshot only; the bridge serves just the current scene.

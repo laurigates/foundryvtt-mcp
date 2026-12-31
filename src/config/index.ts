@@ -8,6 +8,7 @@
  * @author FoundryVTT MCP Team
  */
 
+import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 
 /**
@@ -118,7 +119,104 @@ const ConfigSchema = z.object({
  * This type provides compile-time type checking for configuration objects
  * and ensures consistency between the schema and type definitions.
  */
-type Config = z.infer<typeof ConfigSchema>;
+type SingleConfig = z.infer<typeof ConfigSchema>;
+const TargetSchema = ConfigSchema.shape.foundry
+  .extend({
+    id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/),
+    expectedWorldId: z.string().trim().min(1),
+    passwordEnv: z.string().min(1).optional(),
+    apiKeyEnv: z.string().min(1).optional(),
+  })
+  .strict();
+const TargetsSchema = z.strictObject({
+  version: z.literal(1).default(1),
+  targets: z.array(TargetSchema).min(1),
+});
+
+export type TargetConfig = z.infer<typeof TargetSchema>;
+type Config =
+  | (SingleConfig & { targets?: never })
+  | (Omit<SingleConfig, 'foundry'> & { targets: TargetConfig[]; foundry?: never });
+
+// Only these fixed diagnostics may reach stderr. Target IDs, paths and
+// validation messages can all originate in a credential-bearing document.
+const TARGET_ERRORS = {
+  sources: 'Set only one of FOUNDRY_TARGETS_JSON and FOUNDRY_TARGETS_FILE',
+  file: 'Invalid FOUNDRY_TARGETS_FILE',
+  json: 'Invalid FOUNDRY_TARGETS_JSON',
+  schema: 'Invalid target configuration. Check the target fields and schema version.',
+  duplicate: 'Duplicate target id. Give each target a unique id.',
+  password: 'Missing or conflicting password for target. Check password and passwordEnv.',
+  apiKey: 'Missing or conflicting API key for target. Check apiKey and apiKeyEnv.',
+  credentials: 'Each target requires Socket.IO credentials',
+  bridge: 'Each target requires both restUrl and apiKey for dual mode',
+} as const;
+
+class TargetConfigError extends Error {
+  constructor(readonly reason: keyof typeof TARGET_ERRORS) {
+    super(TARGET_ERRORS[reason]);
+  }
+}
+
+/** An explicit target never inherits credentials or write permissions from another world. */
+function readTargets(): TargetConfig[] | undefined {
+  const { FOUNDRY_TARGETS_JSON: json, FOUNDRY_TARGETS_FILE: file } = process.env;
+  if (json === undefined && file === undefined) {
+    return undefined;
+  }
+  if (json !== undefined && file !== undefined) {
+    throw new TargetConfigError('sources');
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(file !== undefined ? readFileSync(file, 'utf8') : (json ?? ''));
+  } catch {
+    // JSON.parse can include credentials from the input in its error message.
+    throw new TargetConfigError(file !== undefined ? 'file' : 'json');
+  }
+  const parsed = TargetsSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new TargetConfigError('schema');
+  }
+  const ids = new Set<string>();
+  for (const target of parsed.data.targets) {
+    if (ids.has(target.id)) {
+      throw new TargetConfigError('duplicate');
+    }
+    ids.add(target.id);
+    for (const key of ['password', 'apiKey'] as const) {
+      const variable = target[`${key}Env`];
+      if (!variable) {
+        continue;
+      }
+      if (target[key] !== undefined || !process.env[variable]) {
+        throw new TargetConfigError(key);
+      }
+      target[key] = process.env[variable];
+    }
+    if (!(target.userId || target.username) || !target.password) {
+      throw new TargetConfigError('credentials');
+    }
+    if (Boolean(target.apiKey) !== Boolean(target.restUrl)) {
+      throw new TargetConfigError('bridge');
+    }
+  }
+  return parsed.data.targets;
+}
+
+// Use the schema path only to select a trusted hint. Never print the path or
+// the validator's message, even if a future validator includes the input.
+const CONFIG_HINTS = new Map([
+  ['logLevel', 'LOG_LEVEL must be debug, info, warn or error'],
+  ['nodeEnv', 'NODE_ENV must be development, production or test'],
+  ['foundry.url', 'FOUNDRY_URL must be an http:// or https:// URL'],
+  ['foundry.restUrl', 'FOUNDRY_REST_URL must be an http:// or https:// URL'],
+  ['foundry.timeout', 'FOUNDRY_TIMEOUT must be an integer of at least 1'],
+  ['foundry.retryAttempts', 'FOUNDRY_RETRY_ATTEMPTS must be an integer of at least 0'],
+  ['foundry.retryDelay', 'FOUNDRY_RETRY_DELAY must be an integer of at least 1'],
+  ['cache.ttlSeconds', 'CACHE_TTL_SECONDS must be an integer of at least 1'],
+  ['cache.maxSize', 'CACHE_MAX_SIZE must be an integer of at least 1'],
+]);
 
 /**
  * Loads and validates configuration from environment variables
@@ -169,12 +267,16 @@ function loadConfig(): Config {
   };
 
   try {
+    const targets = readTargets();
+    if (targets) {
+      return { ...ConfigSchema.omit({ foundry: true }).parse(rawConfig), targets };
+    }
     return ConfigSchema.parse(rawConfig);
   } catch (error) {
     if (error instanceof z.ZodError) {
       console.error('❌ Configuration validation failed:');
       error.issues.forEach((err) => {
-        console.error(`  ${err.path.join('.')}: ${err.message}`);
+        console.error(CONFIG_HINTS.get(err.path.join('.')) ?? 'Invalid configuration setting');
 
         // Provide specific guidance for common URL errors
         if (err.path.includes('url')) {
@@ -190,6 +292,10 @@ function loadConfig(): Config {
       console.error('  • Ensure FOUNDRY_URL includes protocol (http:// or https://)');
       console.error('  • For setup guidance, see: SETUP_GUIDE.md');
       console.error('  • Run the setup wizard: npm run setup');
+    } else if (error instanceof TargetConfigError) {
+      console.error(TARGET_ERRORS[error.reason]);
+    } else {
+      console.error('Failed to load configuration. Check your environment settings.');
     }
 
     // In test environment, throw error instead of exiting process
