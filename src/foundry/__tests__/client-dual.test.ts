@@ -269,6 +269,79 @@ describe('FoundryClient dual transport', () => {
       });
     });
 
+    it.each(['other', 'W', '', '  ', undefined, 7])(
+      'keeps native reads but withholds all bridge operations for world id %j',
+      async (id) => {
+        const { client } = await connectDual(async () => ({
+          data: { success: true, data: { ...REST_WORLD.data, id } },
+        }));
+        expect(client.isConnected()).toBe(true);
+        expect(client.getConnectionReport().rest).toMatchObject({
+          state: 'invalid-response',
+          lastError: expect.stringContaining('/api/world'),
+        });
+        expect((await client.getActor(ACTOR_ID)).name).toBe('Source Paladin');
+        expect((await client.searchCompendium({})).restAvailable).toBe(false);
+        await expect(client.get('/api/actors')).rejects.toThrow('/api/world');
+        await expect(client.restGet('/api/diagnostics/logs')).rejects.toThrow('/api/world');
+        expect((await client.rollDice('1d6')).source).toBe('local');
+        expect(rest.post).not.toHaveBeenCalled();
+        expect(rest.get.mock.calls.every(([url]) => url === '/api/world')).toBe(true);
+      },
+    );
+
+    it('will not accept a missing Socket.IO world id even if the bridge also omits it', async () => {
+      const { client, socket } = await connectDual(async () => ({
+        data: { success: true, data: {} },
+      }));
+      socket.emit.mockImplementationOnce((_event, ack) => {
+        ack?.({ ...WORLD_DATA, world: {} });
+        return socket;
+      });
+      await client.refreshWorldData();
+      rest.get.mockClear();
+      expect((await client.getActor(ACTOR_ID)).ac).toBeUndefined();
+      expect(rest.get.mock.calls).toEqual([['/api/world']]);
+      expect(client.getConnectionReport().rest.state).toBe('invalid-response');
+    });
+
+    it('requires a matching probe before using a bridge that recovers', async () => {
+      const { client } = await connectDual(async () => {
+        throw httpFailure(401);
+      });
+      rest.get.mockClear();
+      rest.get
+        .mockResolvedValueOnce({ data: REST_WORLD })
+        .mockResolvedValueOnce({ data: REST_ACTOR });
+      expect((await client.getActor(ACTOR_ID)).ac).toEqual({ value: 18 });
+      expect(rest.get.mock.calls.map(([url]) => url)).toEqual([
+        '/api/world',
+        `/api/actors/${ACTOR_ID}`,
+      ]);
+    });
+
+    it('drops a late reply and checks the new snapshot after a reconnect', async () => {
+      const { client, fire } = await connectDual();
+      let reply!: (response: unknown) => void;
+      rest.get.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            reply = resolve;
+          }),
+      );
+      const read = client.getActor(ACTOR_ID);
+      await vi.waitFor(() => expect(reply).toBeDefined());
+      fire('disconnect');
+      fire('connect');
+      fire('session', { userId: 'test-user-id' });
+      reply({ data: REST_ACTOR });
+      expect((await read).ac).toBeUndefined();
+      rest.get.mockClear();
+      rest.get.mockResolvedValue({ data: { success: true, data: { id: 'other' } } });
+      expect((await client.getActor(ACTOR_ID)).ac).toBeUndefined();
+      expect(rest.get.mock.calls).toEqual([['/api/world']]);
+    });
+
     it('still connects when the bridge is down, and reports why', async () => {
       const { client } = await connectDual(async () => {
         throw transportFailure();
@@ -287,11 +360,11 @@ describe('FoundryClient dual transport', () => {
         Object.assign(new Error('timeout of 15000ms exceeded'), { code: 'ECONNABORTED' });
 
       /** A client whose connect probe timed out, and whose status check runs `status`. */
-      async function connectWithTimeout(status: () => Promise<unknown>) {
+      async function connectWithTimeout(status: () => Promise<{ status: number; data: object }>) {
         const { client } = await connectDual(async () => {
           throw timeout();
         });
-        vi.mocked(axios).get = vi.fn(status) as unknown as typeof axios.get;
+        vi.mocked(axios.get, { partial: true }).mockImplementation(status);
         return client;
       }
 
@@ -343,13 +416,13 @@ describe('FoundryClient dual transport', () => {
         const refused = await connectDual(async () => {
           throw transportFailure();
         });
-        vi.mocked(axios).get = vi.fn();
+        vi.mocked(axios.get).mockReset();
         await refused.client.checkUnansweredRest();
         expect(axios.get).not.toHaveBeenCalled();
         expect(refused.client.getConnectionReport().rest.state).toBe('unreachable');
 
         const healthy = await connectDual();
-        vi.mocked(axios).get = vi.fn();
+        vi.mocked(axios.get).mockReset();
         await healthy.client.checkUnansweredRest();
         expect(axios.get).not.toHaveBeenCalled();
       });

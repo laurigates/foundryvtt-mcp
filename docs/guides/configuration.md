@@ -104,3 +104,42 @@ Setup (the module's [usage guide](https://github.com/laurigates/foundryvtt-local
 `FOUNDRY_URL` keeps pointing at Foundry itself. `get_health_status` shows the mode (`Socket.IO + REST bridge (dual)`) and the bridge's state: reachable, unreachable (no answer), up but without an answer from Foundry (usually no Gamemaster logged in through a browser), answering with errors (5xx), last request rejected (4xx) or unusable response, with the last error and any running pauses.
 
 **Deprecated REST-only mode.** `FOUNDRY_API_KEY` without Socket.IO credentials, or with credentials but no `FOUNDRY_REST_URL`, still selects the old REST-only mode, in which `FOUNDRY_URL` must point at the bridge. The second case is deliberate: the MCP does not guess that such a configuration meant dual mode. It has no writes, combat, journals, chat or live updates, and logs a warning at startup. Set `FOUNDRY_URL` to Foundry and `FOUNDRY_REST_URL` to the bridge to move to dual mode.
+
+### HTTP contract for the optional REST source
+
+A separate HTTP server can implement a subset of the bridge routes in any
+language. Point `FOUNDRY_REST_URL` at its base URL and configure the same
+`FOUNDRY_API_KEY` on both sides. Keep the native credentials and
+`FOUNDRY_URL` configured. The reference bridge remains the only implementation
+tested by this project.
+
+Check the `x-api-key` header on protected requests. Return HTTP 401 or 403
+for an invalid key, 400 for invalid input and 404 for an unsupported route.
+Use the bridge's JSON response shapes, including the `success` and `data`
+envelope. Request signing in bridge 3.0 covers its connection to the Foundry
+module. The MCP client sends the API key.
+
+Start with an authenticated `GET /api/world`. For a Socket.IO world whose
+`world.id` is `north`, a minimal dual-mode response is
+
+```json
+{"success":true,"data":{"id":"north"}}
+```
+
+The client compares the exact ID before using the bridge. A missing or
+different ID leaves Socket.IO available, makes dice fall back to the local
+roller and keeps REST data out of results. Check the bridge error in
+`get_health_status`. A later request can repeat the probe, subject to the
+existing cooldowns. A replacement snapshot requires a new check. Keep the
+backend bound to that world for the session, since individual route replies
+do not carry a world ID.
+
+For example, to serve only compendium searches, also implement
+`GET /api/compendium/search` with the bridge query parameters, including
+`limit` and `offset`. The client maps its opaque cursor to the offset.
+See [the response mappers](../../src/foundry/rest-mappers.ts) for field
+names and [the capability matrix](capabilities.md) for fallbacks. Actor
+reads, diagnostics and dice can be implemented independently.
+`GET /api/status` is an unkeyed reachability check after a timeout and
+cannot establish identity. The HTTP contract permits reads and dice only.
+Never send JavaScript source. Document writes use Socket.IO exclusively.
