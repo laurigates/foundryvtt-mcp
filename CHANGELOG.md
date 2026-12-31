@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.3](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.8.2...foundryvtt-mcp-v1.8.3) (2026-12-31)
+
+
+### Bug Fixes
+
+* **tools:** apply status effects to unlinked tokens ([#402](https://github.com/laurigates/foundryvtt-mcp/issues/402)) ([e5e7aee](https://github.com/laurigates/foundryvtt-mcp/commit/e5e7aeebb8f7af2627b2b1fb5e7bfde1f15c3761))
+
 ## [1.8.2](https://github.com/laurigates/foundryvtt-mcp/compare/foundryvtt-mcp-v1.8.1...foundryvtt-mcp-v1.8.2) (2026-12-26)
 
 
